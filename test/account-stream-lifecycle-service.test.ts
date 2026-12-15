@@ -30,7 +30,7 @@ describe('AccountStreamLifecycleService', () => {
       apiKey: 'key',
       apiSecret: 'secret',
       passphrase: 'pass'
-    }, 'bybit');
+    }, 'bybit', 'mainnet');
     expect(streamRegistry.startAccount).toHaveBeenCalledWith(account);
   });
 
@@ -111,6 +111,7 @@ function dummyAccount(name: string): ExchangeAccount {
     telegramUserId: 'user1',
     name,
     exchange: 'bybit',
+    environment: 'mainnet',
     apiKey: { cipherText: 'k', iv: 'i', authTag: 't' },
     apiSecret: { cipherText: 's', iv: 'i', authTag: 't' },
     passphrase: { cipherText: 'p', iv: 'i', authTag: 't' },

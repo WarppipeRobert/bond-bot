@@ -1,10 +1,11 @@
 export type ConnectConversationStep = 'api-key' | 'api-secret' | 'passphrase';
 
-import type { ExchangeName } from '../accounts/account-repository.js';
+import type { ExchangeEnvironment, ExchangeName } from '../accounts/account-repository.js';
 
 interface ConnectConversation {
   readonly name: string;
   readonly exchange: ExchangeName;
+  readonly environment: ExchangeEnvironment;
   readonly apiKey?: string;
   readonly apiSecret?: string;
 }
@@ -12,13 +13,18 @@ interface ConnectConversation {
 export type ConnectConversationResult =
   | { readonly step: 'api-key' | 'api-secret' }
   | { readonly step: 'passphrase' }
-  | { readonly step: 'complete'; readonly name: string; readonly exchange: ExchangeName; readonly apiKey: string; readonly apiSecret: string; readonly passphrase: string };
+  | { readonly step: 'complete'; readonly name: string; readonly exchange: ExchangeName; readonly environment: ExchangeEnvironment; readonly apiKey: string; readonly apiSecret: string; readonly passphrase: string };
 
 export class ConnectConversationStore {
   private readonly conversations = new Map<string, ConnectConversation>();
 
-  public begin(telegramUserId: string, name: string, exchange: ExchangeName = 'bybit'): void {
-    this.conversations.set(telegramUserId, { name, exchange });
+  public begin(
+    telegramUserId: string,
+    name: string,
+    exchange: ExchangeName = 'bybit',
+    environment: ExchangeEnvironment = 'mainnet'
+  ): void {
+    this.conversations.set(telegramUserId, { name, exchange, environment });
   }
 
   public has(telegramUserId: string): boolean {
@@ -41,6 +47,7 @@ export class ConnectConversationStore {
           step: 'complete',
           name: conversation.name,
           exchange: conversation.exchange,
+          environment: conversation.environment,
           apiKey: conversation.apiKey!,
           apiSecret: normalizedValue,
           passphrase: ''
@@ -53,6 +60,7 @@ export class ConnectConversationStore {
       step: 'complete',
       name: conversation.name,
       exchange: conversation.exchange,
+      environment: conversation.environment,
       apiKey: conversation.apiKey,
       apiSecret: conversation.apiSecret,
       passphrase: normalizedValue

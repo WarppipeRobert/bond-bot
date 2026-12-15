@@ -26,7 +26,7 @@ interface BybitEnvelope<T> {
 }
 
 interface InstrumentInfo {
-  readonly lotSizeFilter: { readonly qtyStep: string; readonly maxOrderQty: string };
+  readonly lotSizeFilter: { readonly qtyStep: string; readonly maxOrderQty: string; readonly maxMktOrderQty?: string };
   readonly priceFilter: { readonly tickSize: string };
 }
 
@@ -38,6 +38,24 @@ interface RealtimeOrder {
   readonly orderStatus: string;
   readonly cumExecQty: string;
   readonly qty: string;
+  readonly updatedTime?: string;
+}
+
+interface WalletAccount {
+  readonly totalAvailableBalance?: string;
+  readonly coin: readonly { readonly coin: string; readonly walletBalance: string; readonly availableToWithdraw?: string }[];
+}
+
+/** Bybit: "Position mode is not modified" — the account is already in the requested mode. */
+const POSITION_MODE_NOT_MODIFIED = 110025;
+const RECOVERY_PAGE_LIMIT = 50;
+const MAX_RECOVERY_PAGES = 10;
+
+export class BybitRequestError extends Error {
+  public constructor(message: string, public readonly retCode: number | undefined) {
+    super(message);
+    this.name = 'BybitRequestError';
+  }
 }
 
 /**
@@ -55,18 +73,23 @@ export class BybitClient implements BitgetTradingClient {
   ) {}
 
   public async getAvailableBalance(market: BitgetMarket): Promise<string> {
-    const result = await this.get<{ readonly list: readonly { readonly coin: readonly { readonly coin: string; readonly walletBalance: string; readonly availableToWithdraw?: string }[] }[] }>(
+    const result = await this.get<{ readonly list: readonly WalletAccount[] }>(
       `/v5/account/wallet-balance?accountType=UNIFIED&coin=${encodeURIComponent(market.marginCoin)}`
     );
-    const coin = result.list[0]?.coin.find((item) => item.coin === market.marginCoin);
-    const balance = coin?.availableToWithdraw ?? coin?.walletBalance;
+    const account = result.list[0];
+    // Unified accounts report free margin at account level; the coin-level
+    // availableToWithdraw field is deprecated and returned as "" there.
+    // walletBalance is deliberately not used: it includes margin already in use.
+    const coin = account?.coin.find((item) => item.coin === market.marginCoin);
+    const balance = nonEmpty(account?.totalAvailableBalance) ?? nonEmpty(coin?.availableToWithdraw);
     if (balance === undefined) throw new Error('Bybit available balance is unavailable');
     return balance;
   }
 
   public async getMaximumOpenableQuantity(market: BitgetMarket, _direction: 'long' | 'short'): Promise<string> {
     const info = await this.instrument(market);
-    return info.lotSizeFilter.maxOrderQty;
+    // Entries are market orders, which Bybit caps separately from limit orders.
+    return nonEmpty(info.lotSizeFilter.maxMktOrderQty) ?? info.lotSizeFilter.maxOrderQty;
   }
 
   public async getContractConfig(market: BitgetMarket): Promise<BitgetContractConfig> {
@@ -103,7 +126,7 @@ export class BybitClient implements BitgetTradingClient {
     const order = result.list[0];
     if (order === undefined) throw new Error('Bybit order detail is unavailable');
     return {
-      state: bybitState(order.orderStatus),
+      state: bybitState(order.orderStatus, order.cumExecQty),
       baseVolume: order.cumExecQty || '0'
     };
   }
@@ -114,7 +137,10 @@ export class BybitClient implements BitgetTradingClient {
       category: 'linear', symbol: plan.symbol, side: isLong ? 'Sell' : 'Buy', orderType: 'Market',
       qty: plan.size, triggerPrice: plan.triggerPrice,
       triggerDirection: triggerDirection(plan.planType, isLong), triggerBy: 'MarkPrice',
-      reduceOnly: true, positionIdx: positionIndex(isLong ? 'sell' : 'buy'), orderLinkId: plan.clientOid
+      // In hedge mode positionIdx names the position being closed, not the order side:
+      // a long (idx 1) is closed with Sell on idx 1. Using the opposite index leaves
+      // a reduce-only order that can never close anything.
+      reduceOnly: true, positionIdx: isLong ? 1 : 2, orderLinkId: plan.clientOid
     });
   }
 
@@ -134,14 +160,48 @@ export class BybitClient implements BitgetTradingClient {
     return { successList, failureList };
   }
 
+  /** Open (untriggered or working) orders, including conditional TP/SL orders. */
   public async getPendingExitPlans(): Promise<readonly BitgetPendingExitPlan[]> {
-    const result = await this.get<{ readonly list: readonly RealtimeOrder[] }>(
-      '/v5/order/realtime?category=linear&settleCoin=USDT&openOnly=1'
-    );
-    return result.list.map((order) => ({
+    const orders = await this.listOrders(0);
+    return orders.map((order) => ({
       orderId: order.orderId, clientOid: order.orderLinkId, size: order.qty,
-      planStatus: order.orderStatus, cTime: '', uTime: ''
+      planStatus: order.orderStatus, cTime: '', uTime: order.updatedTime ?? ''
     }));
+  }
+
+  /**
+   * Raw Bybit order records for stream recovery: recently closed orders (to catch
+   * TP/SL fills missed while disconnected) followed by open ones, oldest first.
+   * Each record keeps orderStatus, cumExecQty and updatedTime for the reconciler.
+   */
+  public async getRecoveryOrders(): Promise<readonly RealtimeOrder[]> {
+    const [closed, open] = await Promise.all([this.listOrders(1), this.listOrders(0)]);
+    return [...closed, ...open].sort((left, right) => Number(left.updatedTime ?? 0) - Number(right.updatedTime ?? 0));
+  }
+
+  /** Switches USDT linear contracts to hedge mode, which positionIdx 1/2 requires. */
+  public async enableHedgeMode(): Promise<void> {
+    try {
+      await this.post('/v5/position/switch-mode', { category: 'linear', coin: 'USDT', mode: 3 });
+    } catch (error) {
+      if (error instanceof BybitRequestError && error.retCode === POSITION_MODE_NOT_MODIFIED) return;
+      throw error;
+    }
+  }
+
+  private async listOrders(openOnly: 0 | 1): Promise<readonly RealtimeOrder[]> {
+    const orders: RealtimeOrder[] = [];
+    let cursor = '';
+    for (let page = 0; page < MAX_RECOVERY_PAGES; page += 1) {
+      const result = await this.get<{ readonly list: readonly RealtimeOrder[]; readonly nextPageCursor?: string }>(
+        `/v5/order/realtime?category=linear&settleCoin=USDT&openOnly=${openOnly}&limit=${RECOVERY_PAGE_LIMIT}`
+          + (cursor.length > 0 ? `&cursor=${encodeURIComponent(cursor)}` : '')
+      );
+      orders.push(...result.list);
+      cursor = result.nextPageCursor ?? '';
+      if (cursor.length === 0 || result.list.length === 0) break;
+    }
+    return orders;
   }
 
   private async instrument(market: BitgetMarket): Promise<InstrumentInfo> {
@@ -174,7 +234,12 @@ export class BybitClient implements BitgetTradingClient {
       },
       ...(body.length === 0 ? {} : { body })
     });
-    const payload = await response.json() as BybitEnvelope<T>;
+    let payload: Partial<BybitEnvelope<T>>;
+    try {
+      payload = await response.json() as BybitEnvelope<T>;
+    } catch {
+      payload = {};
+    }
     if (!response.ok || payload.retCode !== 0) {
       writeBybitDiagnostic({
         event: 'rest-failure', method, path,
@@ -189,9 +254,9 @@ export class BybitClient implements BitgetTradingClient {
         retCode: payload.retCode,
         retMsg: payload.retMsg
       });
-      throw new Error(`Bybit request failed: ${payload.retMsg || `HTTP ${response.status}`}`);
+      throw new BybitRequestError(`Bybit request failed: ${payload.retMsg || `HTTP ${response.status}`}`, payload.retCode);
     }
-    return payload.result;
+    return payload.result as T;
   }
 }
 
@@ -204,8 +269,14 @@ function decimalPlaces(value: string): number {
   const fraction = value.split('.')[1];
   return fraction === undefined ? 0 : fraction.replace(/0+$/, '').length;
 }
-function bybitState(value: string): BitgetOrderDetail['state'] {
+function nonEmpty(value: string | undefined): string | undefined {
+  return value === undefined || value.trim().length === 0 ? undefined : value;
+}
+function bybitState(value: string, cumExecQty: string): BitgetOrderDetail['state'] {
   if (value === 'Filled') return 'filled';
+  // A market IOC entry that only partly fills ends as PartiallyFilledCanceled.
+  // The filled part is a real position and still needs its TP/SL.
+  if (value === 'PartiallyFilledCanceled') return Number(cumExecQty) > 0 ? 'filled' : 'canceled';
   if (value === 'Cancelled' || value === 'Rejected' || value === 'Deactivated') return 'canceled';
   if (value === 'PartiallyFilled') return 'partially_filled';
   return 'live';

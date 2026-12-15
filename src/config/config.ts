@@ -1,11 +1,11 @@
 export interface AppConfig {
   readonly accountDispatchConcurrency: number;
-  readonly bybitEnvironment: 'demo' | 'testnet' | 'mainnet';
   readonly credentialEncryptionKey: string;
   readonly databaseUrl: string;
   readonly port: number;
   readonly processRole: 'all' | 'gateway' | 'bitget-worker' | 'bybit-worker';
   readonly redisUrl: string;
+  readonly telegramAdminUserNames: readonly string[];
   readonly telegramAllowedUserNames: readonly string[];
   readonly telegramBotToken: string;
   readonly tradingViewAllowedIps: readonly string[];
@@ -16,12 +16,12 @@ export interface AppConfig {
 export function loadConfig(environment: NodeJS.ProcessEnv): AppConfig {
   return {
     accountDispatchConcurrency: optionalPositiveInteger(environment, 'ACCOUNT_DISPATCH_CONCURRENCY', 5),
-    bybitEnvironment: bybitEnvironment(environment),
     credentialEncryptionKey: requireCredentialEncryptionKey(environment),
     databaseUrl: requireValue(environment, 'DATABASE_URL'),
     port: Number(environment.PORT ?? '3000'),
     processRole: processRole(environment),
     redisUrl: requireValue(environment, 'REDIS_URL'),
+    telegramAdminUserNames: (environment.TELEGRAM_ADMIN_USER_NAMES ?? '').split(',').map((name) => name.trim()).filter(Boolean),
     telegramAllowedUserNames: requireValue(environment, 'TELEGRAM_ALLOWED_USER_NAMES').split(',').map((id) => id.trim()).filter(Boolean),
     telegramBotToken: requireValue(environment, 'TELEGRAM_BOT_TOKEN'),
     tradingViewAllowedIps: requireValue(environment, 'TRADINGVIEW_ALLOWED_IPS').split(','),
@@ -34,14 +34,6 @@ function processRole(environment: NodeJS.ProcessEnv): AppConfig['processRole'] {
   const value = environment.PROCESS_ROLE ?? 'all';
   if (value !== 'all' && value !== 'gateway' && value !== 'bitget-worker' && value !== 'bybit-worker') {
     throw new Error('PROCESS_ROLE must be all, gateway, bitget-worker, or bybit-worker');
-  }
-  return value;
-}
-
-function bybitEnvironment(environment: NodeJS.ProcessEnv): AppConfig['bybitEnvironment'] {
-  const value = environment.BYBIT_ENV ?? (environment.BYBIT_TESTNET === 'true' ? 'testnet' : 'demo');
-  if (value !== 'demo' && value !== 'testnet' && value !== 'mainnet') {
-    throw new Error('BYBIT_ENV must be demo, testnet, or mainnet');
   }
   return value;
 }

@@ -85,7 +85,7 @@ function signalReceivedMessage(account: ExchangeAccount, signal: SignalEvent): s
   const actionText = positionLabel ? `${positionLabel} ${directionLabel}`.trim() : directionLabel;
 
   const lines = [
-    `📩 *Signal Received for ${safeAccountName(account.name)}*`,
+    `📩 *Signal Received for ${safeAccountName(account.name, account.environment)}*`,
     `• Market: \`${p.market ?? ''}\``,
     `• Action: *${actionText}*`
   ];
@@ -121,7 +121,7 @@ function signalReceivedMessage(account: ExchangeAccount, signal: SignalEvent): s
 function successMessage(account: ExchangeAccount, signal: SignalEvent, result: OrderExecutionResult): string {
   const details = signalDetails(signal);
   return [
-    `Order placed for ${safeAccountName(account.name)}.`,
+    `Order placed for ${safeAccountName(account.name, account.environment)}.`,
     `Market: ${details.market}`,
     `Direction: ${details.direction}`,
     `Quantity: ${safeDecimal(result.filledQuantity)}`,
@@ -137,7 +137,7 @@ function failureMessage(account: ExchangeAccount, signal: SignalEvent, error: un
   const reason = isSensitive ? 'Request failed (please verify API permissions/keys)' : rawReason;
 
   return [
-    `Order for ${safeAccountName(account.name)} could not be completed.`,
+    `Order for ${safeAccountName(account.name, account.environment)} could not be completed.`,
     `Market: ${details.market}`,
     `Reason: ${reason}`,
     'Please check the account configuration and try again.'
@@ -173,8 +173,10 @@ function exitSummary(payload: SignalEvent['payload']): string {
   return `TP ${takeProfitSummary}; SL ${stopLoss}`;
 }
 
-function safeAccountName(value: string): string {
-  return /^[A-Za-z0-9 _.-]{1,64}$/.test(value) ? value : 'account';
+function safeAccountName(value: string, environment?: string): string {
+  const name = /^[A-Za-z0-9 _.-]{1,64}$/.test(value) ? value : 'account';
+  // Flag practice accounts so nobody mistakes their fills for real trades.
+  return environment === 'demo' || environment === 'testnet' ? `${name} [${environment.toUpperCase()}]` : name;
 }
 
 function safeIdentifier(value: unknown): string {

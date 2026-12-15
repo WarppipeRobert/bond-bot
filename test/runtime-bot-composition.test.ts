@@ -11,6 +11,7 @@ const runtime = vi.hoisted(() => ({
     databaseUrl: 'postgres://localhost/bond_bot',
     port: 3000,
     redisUrl: 'redis://localhost:6379',
+    telegramAdminUserNames: [],
     telegramAllowedUserNames: ['101'],
     telegramBotToken: 'test-token',
     tradingViewAllowedIps: ['52.89.214.238'],

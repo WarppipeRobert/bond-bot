@@ -81,3 +81,23 @@ describe('RedisContractConfigCache', () => {
     expect(client.getContractConfig).toHaveBeenCalledWith(market);
   });
 });
+
+describe('RedisContractConfigCache namespaces', () => {
+  it('keeps each exchange in its own key so size steps never leak across exchanges', async () => {
+    const store = new Map<string, string>();
+    const redis = {
+      get: async (key: string) => store.get(key) ?? null,
+      set: async (key: string, value: string) => { store.set(key, value); return 'OK' as const; }
+    };
+    const market = { symbol: 'BTCUSDT', productType: 'USDT-FUTURES', marginCoin: 'USDT' } as const;
+    const bitget = { sizeMultiplier: '0.0001', volumePlace: 4, pricePlace: 1 };
+    const bybit = { sizeMultiplier: '0.001', volumePlace: 3, pricePlace: 1 };
+
+    await new RedisContractConfigCache(redis as never, 'bitget').getContractConfig(market, { getContractConfig: async () => bitget });
+    const result = await new RedisContractConfigCache(redis as never, 'bybit-demo')
+      .getContractConfig(market, { getContractConfig: async () => bybit });
+
+    expect(result).toEqual(bybit);
+    expect([...store.keys()].sort()).toEqual(['bitget:contract_config:BTCUSDT', 'bybit-demo:contract_config:BTCUSDT']);
+  });
+});

@@ -1,6 +1,6 @@
 import type { ExchangeAccount } from './account-repository.js';
 import type { AccountService, ExchangeCredentials } from './account-service.js';
-import type { ExchangeName } from './account-repository.js';
+import type { ExchangeEnvironment, ExchangeName } from './account-repository.js';
 
 export interface AccountStreamRegistry {
   startAccount(account: ExchangeAccount): Promise<void>;
@@ -17,9 +17,10 @@ export class AccountStreamLifecycleService {
     telegramUserId: string,
     name: string,
     credentials: ExchangeCredentials,
-    exchange: ExchangeName = 'bybit'
+    exchange: ExchangeName = 'bybit',
+    environment: ExchangeEnvironment = 'mainnet'
   ): Promise<ExchangeAccount> {
-    const account = await this.accountService.connect(telegramUserId, name, credentials, exchange);
+    const account = await this.accountService.connect(telegramUserId, name, credentials, exchange, environment);
     try {
       await this.streamRegistry.startAccount(account);
     } catch (error) {

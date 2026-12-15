@@ -45,9 +45,15 @@ interface ExitPlanReconciler {
   reconcile(exchangeAccountId: string, value: unknown): Promise<boolean>;
 }
 
+export interface BybitRecoverySource {
+  getRecoveryOrders(): Promise<readonly unknown[]>;
+}
+
 interface StreamControl {
   start(): void | Promise<void>;
   stop(): Promise<void>;
+  /** False once the stream has given up for good (e.g. rejected credentials). */
+  isRunning?(): boolean;
 }
 
 interface Readiness {
@@ -82,12 +88,13 @@ export class BybitPrivateOrderStream implements StreamControl {
   private running = false;
   private acceptingEvents = false;
   private recoveryStarted = false;
+  private hasBeenReady = false;
   private readiness?: Readiness;
 
   public constructor(
     private readonly exchangeAccountId: string,
     private readonly credentials: ExchangeCredentials,
-    private readonly pendingPlans: { getPendingExitPlans(): Promise<readonly unknown[]> },
+    private readonly recovery: BybitRecoverySource,
     private readonly reconciler: ExitPlanReconciler,
     options: BybitPrivateOrderStreamOptions = {}
   ) {
@@ -104,6 +111,10 @@ export class BybitPrivateOrderStream implements StreamControl {
     this.readiness = createReadiness();
     this.connect();
     return this.readiness.promise;
+  }
+
+  public isRunning(): boolean {
+    return this.running;
   }
 
   public async stop(): Promise<void> {
@@ -175,10 +186,18 @@ export class BybitPrivateOrderStream implements StreamControl {
         socket.send(JSON.stringify({ op: 'subscribe', args: ['order'] }));
         this.acceptingEvents = true;
         this.reconnectAttempt = 0;
+        this.hasBeenReady = true;
         this.readiness?.resolve();
       } catch (error) {
         this.reportError(error);
-        this.failConnection(socket, 'Bybit private stream recovery failed');
+        if (!this.isCurrent(socket)) return;
+        if (this.hasBeenReady) {
+          // A REST hiccup during a reconnect must not leave a live account
+          // unmonitored: drop this socket and retry with backoff.
+          this.handleDisconnect(socket, true);
+        } else {
+          this.failConnection(socket, 'Bybit private stream recovery failed');
+        }
       }
       return;
     }
@@ -196,13 +215,13 @@ export class BybitPrivateOrderStream implements StreamControl {
   }
 
   private async recoverPendingPlans(): Promise<void> {
-    const plans = await this.pendingPlans.getPendingExitPlans();
-    console.log('[Bybit WS] pending plan recovery result', {
+    const orders = await this.recovery.getRecoveryOrders();
+    console.log('[Bybit WS] order recovery result', {
       accountId: this.exchangeAccountId.slice(0, 8),
-      count: plans.length
+      count: orders.length
     });
-    for (const plan of plans) {
-      const event = toReconcilerEvent(plan);
+    for (const order of orders) {
+      const event = toReconcilerEvent(order);
       if (event !== undefined) await this.reconciler.reconcile(this.exchangeAccountId, event);
     }
   }
@@ -310,7 +329,19 @@ export class BybitPrivateOrderStreamManager {
   }
 
   public async listActive(): Promise<readonly ExchangeAccount[]> {
-    return [...this.streams.values()].filter((value) => value.ready).map((value) => value.account);
+    const active: ExchangeAccount[] = [];
+    for (const [accountId, value] of this.streams) {
+      if (!value.ready) continue;
+      if (value.stream.isRunning?.() === false) {
+        // The stream gave up (e.g. revoked API key). Trading without a stream
+        // would leave TP/SL unreconciled, so drop it; reconnecting restarts it.
+        console.error(`[Bybit WS] Stream for account "${value.account.name}" stopped; excluding it from dispatch`);
+        this.streams.delete(accountId);
+        continue;
+      }
+      active.push(value.account);
+    }
+    return active;
   }
 
   public async stop(): Promise<void> {
@@ -322,33 +353,47 @@ export class BybitPrivateOrderStreamManager {
 export function createBybitPrivateOrderStream(
   account: ExchangeAccount,
   credentials: ExchangeCredentials,
-  orders: { getPendingExitPlans(): Promise<readonly unknown[]> },
+  recovery: BybitRecoverySource,
   reconciler: ExitPlanReconciler
 ): BybitPrivateOrderStream {
-  return new BybitPrivateOrderStream(account.id, credentials, orders, reconciler);
+  return new BybitPrivateOrderStream(account.id, credentials, recovery, reconciler);
 }
 
 function toReconcilerEvent(value: unknown): Record<string, string> | undefined {
   if (!isRecord(value)) return undefined;
   const orderId = stringValue(value.orderId);
   const clientOid = stringValue(value.orderLinkId ?? value.clientOid);
-  const status = mapStatus(stringValue(value.orderStatus ?? value.planStatus));
+  const rawStatus = stringValue(value.orderStatus ?? value.planStatus);
+  const status = mapStatus(rawStatus);
   const actualSize = stringValue(value.cumExecQty ?? value.actualSize ?? '0');
-  const eventId = stringValue(value.updatedTime ?? value.uTime ?? value.creationTime ?? value.cTime ?? orderId);
-  if (orderId === undefined || clientOid === undefined || status === undefined || actualSize === undefined || eventId === undefined) return undefined;
+  const updatedAt = firstString(value.updatedTime, value.uTime, value.creationTime, value.cTime, orderId);
+  if (orderId === undefined || clientOid === undefined || status === undefined || actualSize === undefined || updatedAt === undefined) return undefined;
+  // Bybit emits several updates with the same updatedTime when a conditional
+  // order fires (Triggered, then Filled). The reconciler drops an event whose id
+  // it has already seen, so the id must change whenever status or fill changes.
+  const eventId = `${updatedAt}:${rawStatus}:${actualSize}`;
   if (!/^\d+(?:\.\d+)?$/.test(actualSize)) return undefined;
   return { orderId, clientOid, status, actualSize, eventId };
 }
 
 function mapStatus(value: string | undefined): 'live' | 'executing' | 'executed' | 'fail_execute' | 'cancelled' | undefined {
   switch (value) {
-    case 'New': case 'Untriggered': case 'live': return 'live';
+    case 'New': case 'Untriggered': case 'Triggered': case 'live': return 'live';
     case 'PartiallyFilled': case 'executing': return 'executing';
-    case 'Filled': case 'executed': return 'executed';
+    // PartiallyFilledCanceled is terminal; cumExecQty carries the closed size.
+    case 'Filled': case 'PartiallyFilledCanceled': case 'executed': return 'executed';
     case 'Rejected': case 'fail_execute': return 'fail_execute';
     case 'Cancelled': case 'Deactivated': case 'cancelled': return 'cancelled';
     default: return undefined;
   }
+}
+
+function firstString(...values: readonly unknown[]): string | undefined {
+  for (const value of values) {
+    const text = stringValue(value);
+    if (text !== undefined) return text;
+  }
+  return undefined;
 }
 
 function stringValue(value: unknown): string | undefined {

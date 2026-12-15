@@ -22,11 +22,9 @@ import {
   BitgetPrivateOrderStreamManager
 } from './exchanges/bitget/bitget-private-order-stream.js';
 import { BybitAccountSignalExecutor, createBybitOrderExecutor } from './exchanges/bybit/bybit-account-signal-executor.js';
-import { BYBIT_DEMO_API_URL, BYBIT_MAINNET_API_URL, BYBIT_TESTNET_API_URL, BybitClient } from './exchanges/bybit/bybit-client.js';
+import { BybitClient } from './exchanges/bybit/bybit-client.js';
+import { bybitApiUrl, bybitWebSocketUrl } from './exchanges/bybit/bybit-environment.js';
 import {
-  BYBIT_DEMO_PRIVATE_WEBSOCKET_URL,
-  BYBIT_MAINNET_PRIVATE_WEBSOCKET_URL,
-  BYBIT_TESTNET_PRIVATE_WEBSOCKET_URL,
   BybitPrivateOrderStream,
   BybitPrivateOrderStreamManager
 } from './exchanges/bybit/bybit-private-order-stream.js';
@@ -36,6 +34,8 @@ import { PostgresWebhookRepository } from './repositories/postgres-webhook-repos
 import { MissedExitPlanRecovery } from './reconciliation/missed-exit-plan-recovery.js';
 import { ReconciliationScheduler } from './reconciliation/reconciliation-scheduler.js';
 import { SecretGuard } from './security/secret-guard.js';
+import { PostgresStrategyRepository } from './strategies/strategy-repository.js';
+import { PostgresStrategySubscriptionRepository } from './strategies/strategy-subscription-repository.js';
 import { SourceIpGuard } from './security/source-ip-guard.js';
 import { WebhookService } from './services/webhook-service.js';
 import { TelegramAccountBot } from './telegram/telegram-account-bot.js';
@@ -50,17 +50,25 @@ export function createServer(environment: NodeJS.ProcessEnv = process.env): Appl
   const publisher = new Redis(config.redisUrl);
   const subscriberClient = new Redis(config.redisUrl);
   const repository = new PostgresWebhookRepository(pool);
+  const strategies = new PostgresStrategyRepository(pool);
   const webhookService = new WebhookService(
     config.tradingViewAllowedIps,
     config.webhookSecret,
     repository,
-    new RedisSignalPublisher(publisher)
+    new RedisSignalPublisher(publisher),
+    strategies
   );
+  const strategySubscriptions = new PostgresStrategySubscriptionRepository(pool);
   const app = createApp({ config, webhookService });
   const accountRepository = new PostgresAccountRepository(pool);
   const accountOrderRepository = new PostgresAccountOrderRepository(pool);
   const credentialEncryptor = new CredentialEncryptor(config.credentialEncryptionKey);
-  const accountService = new AccountService(accountRepository, credentialEncryptor);
+  const accountService = new AccountService(
+    accountRepository,
+    credentialEncryptor,
+    undefined,
+    (credentials, environment) => new BybitClient(credentials, undefined, bybitApiUrl(environment)).enableHedgeMode()
+  );
   const lazySender: { send?: (chatId: string, text: string) => Promise<void> } = {};
   const exitPlanNotifier = createExitPlanNotifier(accountRepository, lazySender);
   const privateOrderStreamFactory = new PrivateOrderStreamFactory(
@@ -74,8 +82,7 @@ export function createServer(environment: NodeJS.ProcessEnv = process.env): Appl
   );
   const bybitPrivateOrderStreamFactory = new BybitPrivateOrderStreamFactory(
     accountOrderRepository,
-    exitPlanNotifier,
-    config.bybitEnvironment
+    exitPlanNotifier
   );
   const bybitPrivateOrderStreams = new BybitPrivateOrderStreamManager(
     accountRepository,
@@ -106,12 +113,19 @@ export function createServer(environment: NodeJS.ProcessEnv = process.env): Appl
     config.telegramAllowedUserNames,
     accountLifecycleService,
     undefined,
-    saveAuthorizedUser
+    saveAuthorizedUser,
+    { strategies, subscriptions: strategySubscriptions, adminUserNames: config.telegramAdminUserNames }
   );
   const telegramMessageSender = new TelegramMessageSender(telegramBot.bot.api);
   lazySender.send = telegramMessageSender.send.bind(telegramMessageSender);
   const telegramNotifier = new TelegramNotifier(telegramMessageSender.send.bind(telegramMessageSender));
-  const contractConfigCache = new RedisContractConfigCache(publisher);
+  const contractConfigCache = new RedisContractConfigCache(publisher, 'bitget');
+  // Testnet instruments can differ from mainnet's; demo trades mainnet instruments.
+  const bybitContractConfigCaches = {
+    mainnet: new RedisContractConfigCache(publisher, 'bybit-mainnet'),
+    demo: new RedisContractConfigCache(publisher, 'bybit-demo'),
+    testnet: new RedisContractConfigCache(publisher, 'bybit-testnet')
+  } as const;
   const accountSignalExecutor = new BitgetAccountSignalExecutor(
     credentialEncryptor,
     accountOrderRepository,
@@ -125,15 +139,16 @@ export function createServer(environment: NodeJS.ProcessEnv = process.env): Appl
   const bybitAccountSignalExecutor = new BybitAccountSignalExecutor(
     credentialEncryptor,
     accountOrderRepository,
-    (credentials) => new BybitClient(
+    (credentials, account) => new BybitClient(
       credentials,
       undefined,
-      bybitApiUrl(config.bybitEnvironment)
+      bybitApiUrl(account.environment)
     ),
-    (orders, client) => createBybitOrderExecutor(
+    (orders, client, account) => createBybitOrderExecutor(
       orders,
       client,
-      (market: BitgetMarket, c: BitgetTradingClient) => contractConfigCache.getContractConfig(market, c)
+      (market: BitgetMarket, c: BitgetTradingClient) =>
+        bybitContractConfigCaches[account.environment].getContractConfig(market, c)
     )
   );
   const exchangeAccountSignalExecutor = {
@@ -155,7 +170,8 @@ export function createServer(environment: NodeJS.ProcessEnv = process.env): Appl
     exchangeAccountSignalExecutor,
     telegramNotifier,
     subscriberSource,
-    config.accountDispatchConcurrency
+    config.accountDispatchConcurrency,
+    strategySubscriptions
   );
   const subscriber = new RedisBotSubscriber(subscriberClient, dispatcher);
   const telegramPolling = new TelegramPollingLifecycle(telegramBot.bot);
@@ -237,34 +253,21 @@ class PrivateOrderStreamFactory {
 class BybitPrivateOrderStreamFactory {
   public constructor(
     private readonly accountOrders: PostgresAccountOrderRepository,
-    private readonly onExitPlanTriggered: ExitPlanNotifier | undefined,
-    private readonly environment: AppConfig['bybitEnvironment']
+    private readonly onExitPlanTriggered: ExitPlanNotifier | undefined
   ) {}
 
   public create(account: ExchangeAccount, credentials: import('./accounts/account-service.js').ExchangeCredentials): BybitPrivateOrderStream {
-    const client = new BybitClient(credentials);
+    const client = new BybitClient(credentials, undefined, bybitApiUrl(account.environment));
     return new BybitPrivateOrderStream(
       account.id,
       credentials,
       client,
       new BitgetExitPlanReconciler(this.accountOrders, client, this.onExitPlanTriggered),
       {
-        privateWebSocketUrl: bybitWebSocketUrl(this.environment)
+        privateWebSocketUrl: bybitWebSocketUrl(account.environment)
       }
     );
   }
-}
-
-function bybitApiUrl(environment: AppConfig['bybitEnvironment']): string {
-  if (environment === 'demo') return BYBIT_DEMO_API_URL;
-  if (environment === 'testnet') return BYBIT_TESTNET_API_URL;
-  return BYBIT_MAINNET_API_URL;
-}
-
-function bybitWebSocketUrl(environment: AppConfig['bybitEnvironment']): string {
-  if (environment === 'demo') return BYBIT_DEMO_PRIVATE_WEBSOCKET_URL;
-  if (environment === 'testnet') return BYBIT_TESTNET_PRIVATE_WEBSOCKET_URL;
-  return BYBIT_MAINNET_PRIVATE_WEBSOCKET_URL;
 }
 
 class TelegramMessageSender {

@@ -4,6 +4,12 @@ import type { SignalPublisher } from '../publishers/signal-publisher.js';
 import type { WebhookRepository } from '../repositories/webhook-repository.js';
 import { SecretGuard } from '../security/secret-guard.js';
 import { SourceIpGuard } from '../security/source-ip-guard.js';
+import { normalizeStrategyName } from '../strategies/strategy.js';
+
+/** Resolves an alert's `strategy` to a registered strategy. */
+export interface StrategyResolver {
+  findByName(name: string): Promise<{ readonly id: number } | undefined>;
+}
 
 export interface ReceiveInput {
   readonly payload: SignalPayload;
@@ -12,6 +18,7 @@ export interface ReceiveInput {
 
 export type ReceiveResult =
   | { readonly kind: 'unauthorized' }
+  | { readonly kind: 'rejected'; readonly reason: string }
   | { readonly kind: 'accepted'; readonly id: string };
 
 export class WebhookService {
@@ -22,7 +29,9 @@ export class WebhookService {
     sourceIpGuard: SourceIpGuard | readonly string[],
     secretGuard: SecretGuard | string,
     private readonly repository: WebhookRepository,
-    private readonly publisher: SignalPublisher
+    private readonly publisher: SignalPublisher,
+    /** When given, an alert's `strategy` must be a registered strategy. */
+    private readonly strategies?: StrategyResolver
   ) {
     this.sourceIpGuard = Array.isArray(sourceIpGuard)
       ? new SourceIpGuard(sourceIpGuard)
@@ -38,7 +47,20 @@ export class WebhookService {
       return { kind: 'unauthorized' };
     }
 
-    const record = this.createRecord(input);
+    let payload = input.payload;
+    if (this.strategies !== undefined) {
+      const name = normalizeStrategyName(payload.strategy);
+      const strategy = name === undefined ? undefined : await this.strategies.findByName(name);
+      if (strategy === undefined) {
+        const reason = `Unknown strategy "${String(payload.strategy ?? '')}"`;
+        console.warn(`[Webhook] Rejected alert: ${reason} (market: ${String(payload.market ?? '-')}). An admin can register it with /add_strategy.`);
+        return { kind: 'rejected', reason };
+      }
+      // The dispatcher routes on this ID, which the alert itself cannot set.
+      payload = { ...payload, strategyId: strategy.id };
+    }
+
+    const record = this.createRecord({ ...input, payload });
     await this.repository.createReceived(record);
 
     try {

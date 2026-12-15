@@ -136,7 +136,7 @@ describe('TelegramAccountBot', () => {
     await bot.handleText(message('101', 'secret'));
     await bot.handleText(message('101', 'phrase'));
     await repository.create({
-      telegramUserId: '202', name: 'not-mine',
+      telegramUserId: '202', name: 'not-mine', environment: 'mainnet',
       apiKey: { cipherText: 'a', iv: 'a', authTag: 'a' },
       apiSecret: { cipherText: 'a', iv: 'a', authTag: 'a' },
       passphrase: { cipherText: 'a', iv: 'a', authTag: 'a' }
@@ -145,13 +145,13 @@ describe('TelegramAccountBot', () => {
 
     await bot.handleAccounts(context);
 
-    expect(context.replies).toEqual(['Accounts:\n- mine (active)']);
+    expect(context.replies).toEqual(['Accounts:\n- mine (REAL, active)']);
   });
 
   it('disconnects only an account owned by the requesting user', async () => {
     const { bot, repository } = createBot();
     await repository.create({
-      telegramUserId: '101', name: 'main',
+      telegramUserId: '101', name: 'main', environment: 'mainnet',
       apiKey: { cipherText: 'a', iv: 'a', authTag: 'a' },
       apiSecret: { cipherText: 'a', iv: 'a', authTag: 'a' },
       passphrase: { cipherText: 'a', iv: 'a', authTag: 'a' }
@@ -162,5 +162,32 @@ describe('TelegramAccountBot', () => {
 
     expect(context.replies).toEqual(['You are not authorized to use this bot.']);
     expect(repository.accounts).toHaveLength(1);
+  });
+});
+
+describe('TelegramAccountBot account environments', () => {
+  it.each([
+    ['/connect main', 'main', 'mainnet', 'REAL'],
+    ['/connect bybit:main', 'main', 'mainnet', 'REAL'],
+    ['/connect demo:test', 'test', 'demo', 'DEMO'],
+    ['/connect TESTNET:t1', 't1', 'testnet', 'TESTNET']
+  ] as const)('%s connects %s on %s', async (command, name, environment, label) => {
+    const { bot, repository } = createBot();
+    await bot.handleConnect(message('101', command));
+    await bot.handleText(message('101', 'key'));
+    await bot.handleText(message('101', 'secret'));
+    const done = message('101', 'x');
+    expect(repository.accounts).toEqual([expect.objectContaining({ name, environment })]);
+    await bot.handleAccounts(done);
+    expect(done.replies[0]).toContain(`- ${name} (${label}, active)`);
+  });
+
+  it('rejects an empty or spaced account name', async () => {
+    const { bot } = createBot();
+    for (const command of ['/connect demo:', '/connect my account']) {
+      const context = message('101', command);
+      await bot.handleConnect(context);
+      expect(context.replies[0]).toContain('Usage: /connect');
+    }
   });
 });

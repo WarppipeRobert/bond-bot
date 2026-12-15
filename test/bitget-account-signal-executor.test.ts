@@ -17,6 +17,7 @@ function account(id: string): ExchangeAccount {
     telegramUserId: `telegram-${id}`,
     name: `account-${id}`,
     exchange: 'bitget',
+    environment: 'mainnet',
     apiKey: { cipherText: `${id}-key`, iv: 'iv', authTag: 'tag' },
     apiSecret: { cipherText: `${id}-secret`, iv: 'iv', authTag: 'tag' },
     passphrase: { cipherText: `${id}-passphrase`, iv: 'iv', authTag: 'tag' },

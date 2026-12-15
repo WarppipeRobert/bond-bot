@@ -4,13 +4,20 @@ import type { BitgetContractConfig, BitgetMarket, BitgetTradingClient } from '..
 export class RedisContractConfigCache {
   public static readonly TTL_SECONDS = 86400; // 24 hours
 
-  public constructor(private readonly redis: Pick<Redis, 'get' | 'set'>) {}
+  /**
+   * @param namespace exchange name used in the key: Bitget and Bybit have
+   * different size steps for the same symbol, so they must not share entries.
+   */
+  public constructor(
+    private readonly redis: Pick<Redis, 'get' | 'set'>,
+    private readonly namespace: string = 'bitget'
+  ) {}
 
   public async getContractConfig(
     market: BitgetMarket,
     client: Pick<BitgetTradingClient, 'getContractConfig'>
   ): Promise<BitgetContractConfig> {
-    const key = `bitget:contract_config:${market.symbol}`;
+    const key = `${this.namespace}:contract_config:${market.symbol}`;
     try {
       const cached = await this.redis.get(key);
       if (cached) {

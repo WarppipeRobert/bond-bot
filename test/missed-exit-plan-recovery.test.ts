@@ -8,6 +8,7 @@ describe('MissedExitPlanRecovery', () => {
     telegramUserId: '12345',
     name: 'test-account',
     exchange: 'bitget',
+    environment: 'mainnet',
     apiKey: { cipherText: 'encKey', iv: 'iv', authTag: 'tag' },
     apiSecret: { cipherText: 'encSecret', iv: 'iv', authTag: 'tag' },
     passphrase: { cipherText: 'encPass', iv: 'iv', authTag: 'tag' },

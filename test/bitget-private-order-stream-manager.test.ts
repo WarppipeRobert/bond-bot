@@ -270,6 +270,7 @@ function exchangeAccount(id: string): ExchangeAccount {
     telegramUserId: '101',
     name: id,
     exchange: 'bitget',
+    environment: 'mainnet',
     apiKey: { cipherText: `key-${id}`, iv: 'iv', authTag: 'tag' },
     apiSecret: { cipherText: `secret-${id}`, iv: 'iv', authTag: 'tag' },
     passphrase: { cipherText: `pass-${id}`, iv: 'iv', authTag: 'tag' },

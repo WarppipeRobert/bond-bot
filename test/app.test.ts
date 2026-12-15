@@ -30,12 +30,12 @@ class FailingSignalPublisher implements SignalPublisher {
 
 const config: AppConfig = {
   accountDispatchConcurrency: 5,
-  bybitEnvironment: 'demo',
   credentialEncryptionKey: Buffer.alloc(32).toString('base64'),
   databaseUrl: 'postgres://localhost/bond_bot',
   port: 3000,
   processRole: 'all',
   redisUrl: 'redis://localhost:6379',
+  telegramAdminUserNames: [],
   telegramAllowedUserNames: ['101'],
   telegramBotToken: 'test-token',
   tradingViewAllowedIps: ['52.89.214.238'],

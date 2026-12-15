@@ -9,6 +9,7 @@ function account(id: string, isActive = true): ExchangeAccount {
     telegramUserId: `user-${id}`,
     name: `account-${id}`,
     exchange: 'bitget',
+    environment: 'mainnet',
     apiKey: { cipherText: 'encrypted-key', iv: 'iv', authTag: 'tag' },
     apiSecret: { cipherText: 'encrypted-secret', iv: 'iv', authTag: 'tag' },
     passphrase: { cipherText: 'encrypted-passphrase', iv: 'iv', authTag: 'tag' },

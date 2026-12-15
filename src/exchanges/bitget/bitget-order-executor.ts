@@ -85,6 +85,9 @@ export class BitgetOrderExecutor {
         ...requireRiskSizing(openSignal)
       })
       : quantizeSize(openSignal.requestedQuantity, sizePolicy, 'Signal quantity');
+    // Reject before opening anything: a take-profit too small to place must not
+    // leave a position behind. (A partial fill is re-checked after the entry.)
+    takeProfitQuantities(openSignal, requestedQuantity, sizePolicy);
 
     const order = await this.orders.createOrder({
       exchangeAccountId: account.id,
@@ -150,27 +153,34 @@ export class BitgetOrderExecutor {
     filledQuantity: string,
     sizePolicy: SizePolicy
   ): Promise<void> {
-    const takeProfitPlans = openSignal.takeProfits.map((target, index) => {
-      const quantity = allocatePercentage(filledQuantity, target.percentage, sizePolicy);
-      if (quantity === '0') throw new Error(`Take-profit quantity ${index} is below the contract size multiplier`);
-      return {
-        kind: 'tp',
-        tpIndex: index,
-        triggerPrice: quantizeTriggerPrice(target.price, sizePolicy.pricePlace, openSignal.direction, 'tp'),
-        plannedQuantity: quantity
-      } as const;
-    });
-
-    const plans = [{
-      kind: 'sl',
-      triggerPrice: quantizeTriggerPrice(openSignal.stopLoss, sizePolicy.pricePlace, openSignal.direction, 'sl'),
-      plannedQuantity: filledQuantity
-    } as const, ...takeProfitPlans];
-
+    // The stop-loss goes first and never depends on the take-profits: a position
+    // is open now, so it must be protected even if a take-profit cannot be sized.
     let firstError: unknown;
-    for (const plan of plans) {
+    try {
+      await this.placeExitPlan(accountId, order, openSignal, {
+        kind: 'sl',
+        triggerPrice: quantizeTriggerPrice(openSignal.stopLoss, sizePolicy.pricePlace, openSignal.direction, 'sl'),
+        plannedQuantity: filledQuantity
+      });
+    } catch (error) {
+      firstError = error;
+    }
+
+    let quantities: readonly string[] = [];
+    try {
+      quantities = takeProfitQuantities(openSignal, filledQuantity, sizePolicy);
+    } catch (error) {
+      firstError ??= error;
+    }
+    for (const [index, quantity] of quantities.entries()) {
       try {
-        await this.placeExitPlan(accountId, order, openSignal, plan);
+        const target = openSignal.takeProfits[index]!;
+        await this.placeExitPlan(accountId, order, openSignal, {
+          kind: 'tp',
+          tpIndex: index,
+          triggerPrice: quantizeTriggerPrice(target.price, sizePolicy.pricePlace, openSignal.direction, 'tp'),
+          plannedQuantity: quantity
+        });
       } catch (error) {
         firstError ??= error;
       }
@@ -257,6 +267,14 @@ function parseOpenSignal(signal: SignalEvent): OpenSignal | undefined {
     stopLoss,
     takeProfits
   };
+}
+
+function takeProfitQuantities(openSignal: OpenSignal, quantity: string, policy: SizePolicy): readonly string[] {
+  return openSignal.takeProfits.map((target, index) => {
+    const allocated = allocatePercentage(quantity, target.percentage, policy);
+    if (allocated === '0') throw new Error(`Take-profit quantity ${index} is below the contract size multiplier`);
+    return allocated;
+  });
 }
 
 function requireRiskSizing(openSignal: OpenSignal): Omit<BitgetRiskSizingRequest, 'market' | 'direction'> {

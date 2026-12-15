@@ -16,6 +16,10 @@ export class TradingViewController {
         response.sendStatus(401);
         return;
       }
+      if (result.kind === 'rejected') {
+        response.status(400).json({ accepted: false, error: result.reason });
+        return;
+      }
 
       response.status(200).json({ accepted: true, id: result.id });
     } catch {

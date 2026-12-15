@@ -25,6 +25,7 @@ Run type-checking and tests with `npm run typecheck` and `npm test`.
 | `PORT` | — | HTTP server port (default `3000`) |
 | `TRUST_PROXY_HOPS` | — | Number of trusted reverse-proxy hops in front of the service (default `0`; set to `1` if behind one trusted reverse proxy) |
 | `ACCOUNT_DISPATCH_CONCURRENCY` | — | Maximum number of accounts executing a signal concurrently (default `5`) |
+| `TELEGRAM_ADMIN_USER_NAMES` | — | Comma-separated Telegram usernames allowed to register strategies with `/add_strategy` and `/remove_strategy`. Admins can also use every user command |
 
 ## Telegram bot
 
@@ -33,15 +34,24 @@ Only usernames listed in `TELEGRAM_ALLOWED_USER_NAMES` can use the bot. Each use
 | Command | Description |
 |---|---|
 | `/start` | Show help and confirm authorization |
-| `/connect <account-name>` | Start a step-by-step flow to connect a Bitget account. The bot prompts for API Key, API Secret, and Passphrase in sequence and deletes each credential message after reading it |
-| `/accounts` | List connected accounts and their active/inactive status |
+| `/connect <account-name>` | Connect a **real (mainnet)** Bybit account. Use `/connect demo:<account-name>` for a Bybit demo-trading account or `/connect testnet:<account-name>` for testnet. The bot prompts for the API key and secret (of that environment), deletes each credential message after reading it, and switches the account to hedge mode. Account names cannot contain spaces |
+| `/accounts` | List connected accounts with their environment (REAL, DEMO or TESTNET), status and strategies |
 | `/disconnect <account-name>` | Disconnect an account |
+| `/strategies` | List the registered strategies with their IDs; ✅ marks the ones your accounts trade (`/accounts` shows which account) |
+| `/subscribe <ids\|all>` | Make all your accounts trade strategies, e.g. `/subscribe 1,2,3`. `/subscribe <account-name> <ids\|all>` targets one account |
+| `/unsubscribe <ids\|all>` | Stop trading strategies (also `/unsubscribe <account-name> <ids\|all>`) |
+| `/add_strategy <strategy name>` | **Admin.** Register a strategy, e.g. `/add_strategy AI TopLife Sniper`; it gets the next ID |
+| `/remove_strategy <id>` | **Admin.** Remove a strategy and every subscription to it |
+
+### Strategy subscriptions
+
+Admins register each TradingView strategy with `/add_strategy <strategy name>`; alerts whose `strategy` field equals that name belong to it. Users see the strategies and their IDs with `/strategies` and pick them with `/subscribe 1,2,3`. Each account trades only the strategies it is subscribed to. **A new account trades nothing until you run `/subscribe`.** `/accounts` shows each account's strategies. Disconnecting an account removes its subscriptions.
 
 When an account is connected, the bot immediately opens a private WebSocket stream for that account — no service restart required. When a signal is received for that account, the bot sends a confirmation with the signal details before execution, then reports success or failure after.
 
 ## TradingView alert body
 
-Send a JSON body to `POST /webhook`. All open signals must use `"orderType": "market"`.
+Send a JSON body to `POST /webhooks/tradingview`. All open signals must use `"orderType": "market"`. Every alert must carry its indicator name in `strategy`, matching a strategy an admin registered with `/add_strategy` (case and extra spaces are ignored, but the name must otherwise match exactly: `AI TopLife` and `AI TopLife Sniper` are different strategies). An alert with a missing or unknown `strategy` gets HTTP 400 and is not traded.
 
 ### Fixed quantity
 
@@ -50,6 +60,7 @@ Specify the exact contract size in `quantity`:
 ```json
 {
   "secret": "replace-with-WEBHOOK_SECRET",
+  "strategy": "AI TopLife Sniper",
   "market": "XRPUSDT",
   "direction": "buy",
   "position": "open",
@@ -69,6 +80,7 @@ Omit `quantity` and provide `riskPercent` + `entryPrice` instead. The service ca
 ```json
 {
   "secret": "replace-with-WEBHOOK_SECRET",
+  "strategy": "AI TopLife Sniper",
   "market": "ETHUSDT",
   "direction": "sell",
   "position": "open",

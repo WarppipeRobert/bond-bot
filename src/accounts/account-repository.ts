@@ -5,6 +5,8 @@ export interface ExchangeAccount {
   readonly telegramUserId: string;
   readonly name: string;
   readonly exchange: ExchangeName;
+  /** Where the account trades: real money only on mainnet. */
+  readonly environment: ExchangeEnvironment;
   readonly apiKey: EncryptedValue;
   readonly apiSecret: EncryptedValue;
   readonly passphrase: EncryptedValue;
@@ -16,12 +18,14 @@ export interface CreateExchangeAccount {
   readonly telegramUserId: string;
   readonly name: string;
   readonly exchange?: ExchangeName;
+  readonly environment: ExchangeEnvironment;
   readonly apiKey: EncryptedValue;
   readonly apiSecret: EncryptedValue;
   readonly passphrase: EncryptedValue;
 }
 
 export type ExchangeName = 'bitget' | 'bybit';
+export type ExchangeEnvironment = 'mainnet' | 'demo' | 'testnet';
 
 export interface AccountRepository {
   create(account: CreateExchangeAccount): Promise<ExchangeAccount>;

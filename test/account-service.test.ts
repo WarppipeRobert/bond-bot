@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AccountService } from '../src/accounts/account-service.js';
 import type {
   AccountRepository,
@@ -94,5 +94,27 @@ describe('AccountService', () => {
     await service.connect('101', 'main', credentials);
 
     await expect(service.connect('101', 'main', credentials)).rejects.toThrow('duplicate account name');
+  });
+});
+
+describe('AccountService Bybit hedge mode', () => {
+  const credentials = { apiKey: 'key', apiSecret: 'secret' };
+  const encryptor = () => new CredentialEncryptor(randomBytes(32).toString('base64'));
+
+  it('enables hedge mode before storing a Bybit account', async () => {
+    const repository = new FakeAccountRepository();
+    const enable = vi.fn(async () => undefined);
+    const service = new AccountService(repository, encryptor(), undefined, enable);
+    await service.connect('1', 'main', credentials, 'bybit');
+    expect(enable).toHaveBeenCalledWith(credentials, 'mainnet');
+    expect(repository.created[0]?.environment).toBe('mainnet');
+    expect(repository.created).toHaveLength(1);
+  });
+
+  it('does not store a Bybit account whose hedge mode cannot be enabled', async () => {
+    const repository = new FakeAccountRepository();
+    const service = new AccountService(repository, encryptor(), undefined, async () => { throw new Error('invalid key'); });
+    await expect(service.connect('1', 'main', credentials, 'bybit')).rejects.toThrow('hedge mode could not be enabled');
+    expect(repository.created).toHaveLength(0);
   });
 });

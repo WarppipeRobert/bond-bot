@@ -1,4 +1,4 @@
-import type { AccountRepository, ExchangeAccount, ExchangeName } from './account-repository.js';
+import type { AccountRepository, ExchangeAccount, ExchangeEnvironment, ExchangeName } from './account-repository.js';
 import type { CredentialEncryptor } from './credential-encryptor.js';
 import { BitgetClient } from '../exchanges/bitget/bitget-client.js';
 
@@ -14,20 +14,25 @@ export interface ExchangeCredentials {
   readonly passphrase?: string;
 }
 
+/** Puts a Bybit account in hedge mode; rejects when the keys or permissions are unusable. */
+export type BybitHedgeModeEnabler = (credentials: ExchangeCredentials, environment: ExchangeEnvironment) => Promise<void>;
+
 export type BitgetClientFactory = (credentials: BitgetCredentials) => { setPositionMode?: (productType?: string, posMode?: string) => Promise<void> };
 
 export class AccountService {
   constructor(
     private readonly repository: AccountRepository,
     private readonly credentialEncryptor: CredentialEncryptor,
-    private readonly clientFactory: BitgetClientFactory = (creds) => new BitgetClient(creds)
+    private readonly clientFactory: BitgetClientFactory = (creds) => new BitgetClient(creds),
+    private readonly enableBybitHedgeMode?: BybitHedgeModeEnabler
   ) {}
 
   public async connect(
     telegramUserId: string,
     name: string,
     credentials: ExchangeCredentials,
-    exchange: ExchangeName = 'bybit'
+    exchange: ExchangeName = 'bybit',
+    environment: ExchangeEnvironment = 'mainnet'
   ): Promise<ExchangeAccount> {
     if (exchange === 'bitget') {
       // Automatically set position mode to hedge mode on Bitget
@@ -45,8 +50,20 @@ export class AccountService {
       }
     }
 
+    if (exchange === 'bybit' && this.enableBybitHedgeMode !== undefined) {
+      // Orders use positionIdx 1/2, which Bybit rejects in one-way mode. Fail the
+      // connection here so the user hears about it now, not on the first signal.
+      try {
+        await this.enableBybitHedgeMode(credentials, environment);
+      } catch (error) {
+        console.warn(`[Account Service] Failed to set hedge mode for Bybit account "${name}":`, error);
+        throw new Error('Bybit hedge mode could not be enabled; check the API key, its permissions, and that no positions are open');
+      }
+    }
+
     return this.repository.create({
       exchange,
+      environment,
       telegramUserId,
       name,
       apiKey: this.credentialEncryptor.encrypt(credentials.apiKey),

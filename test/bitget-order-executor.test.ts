@@ -690,3 +690,35 @@ describe('BitgetClient', () => {
     });
   });
 });
+
+describe('BitgetOrderExecutor take-profit sizing safety', () => {
+  function tinySignal(): SignalEvent {
+    const signal = openSellSignal();
+    return { ...signal, payload: { ...signal.payload, quantity: '0.01', takeProfit: [{ price: 1900, size: 50 }, { price: 1800, size: 50 }] } };
+  }
+
+  it('rejects a signal whose take-profit is too small before opening any position', async () => {
+    const repository = new FakeOrderRepository();
+    const client = new FakeBitgetClient();
+    client.contractConfig = { sizeMultiplier: '0.01', volumePlace: 2, pricePlace: 2 };
+    await expect(new BitgetOrderExecutor(repository, client).execute(account, tinySignal()))
+      .rejects.toThrow('Take-profit quantity 0 is below the contract size multiplier');
+    expect(client.entries).toEqual([]);
+    expect(repository.orders).toEqual([]);
+  });
+
+  it('still places the stop-loss when a partial fill leaves a take-profit too small', async () => {
+    const repository = new FakeOrderRepository();
+    const client = new FakeBitgetClient();
+    client.contractConfig = { sizeMultiplier: '0.01', volumePlace: 2, pricePlace: 2 };
+    client.orderDetail = { state: 'filled', baseVolume: '0.01' };
+    const signal = openSellSignal();
+    const partial = { ...signal, payload: { ...signal.payload, quantity: '0.02', takeProfit: [{ price: 1900, size: 50 }, { price: 1800, size: 50 }] } };
+
+    await expect(new BitgetOrderExecutor(repository, client).execute(account, partial))
+      .rejects.toThrow('Take-profit quantity 0 is below the contract size multiplier');
+    expect(client.plans).toEqual([
+      expect.objectContaining({ planType: 'loss_plan', triggerPrice: '2100', size: '0.01' })
+    ]);
+  });
+});
