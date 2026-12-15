@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+coverage/
+.superpowers
+api.md
+logs/
+.pm2/
