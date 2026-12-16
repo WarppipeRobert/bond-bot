@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BybitClient, BybitRequestError } from '../src/exchanges/bybit/bybit-client.js';
 
 const market = { symbol: 'BTCUSDT', productType: 'USDT-FUTURES', marginCoin: 'USDT' } as const;
@@ -121,6 +121,39 @@ describe('BybitClient exit plans', () => {
     const body = JSON.parse(String(calls[0]?.init?.body));
     expect(body).toMatchObject({ side, positionIdx, orderType: 'Limit', price: '1500', timeInForce: 'GTC', reduceOnly: true, orderLinkId: 'c1' });
     expect(body.triggerPrice).toBeUndefined();
+  });
+
+  it('reports a cancel of an order that is already gone as a failure with its code, without logging an error', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { fetch } = fakeFetch(() => ({ retCode: 110001, retMsg: 'order not exists or too late to cancel', result: {} }));
+      const result = await client(fetch).cancelExitPlans({
+        symbol: 'ETHUSDT', productType: 'USDT-FUTURES', marginCoin: 'USDT', planType: 'profit_plan',
+        orderIdList: [{ orderId: 'o1', clientOid: 'c1' }]
+      });
+      expect(result.successList).toEqual([]);
+      expect(result.failureList).toEqual([
+        { orderId: 'o1', clientOid: 'c1', errorCode: '110001', errorMsg: 'Bybit request failed: order not exists or too late to cancel' }
+      ]);
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('still logs other cancel failures', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { fetch } = fakeFetch(() => ({ retCode: 10002, retMsg: 'invalid request', result: {} }));
+      const result = await client(fetch).cancelExitPlans({
+        symbol: 'ETHUSDT', productType: 'USDT-FUTURES', marginCoin: 'USDT', planType: 'profit_plan',
+        orderIdList: [{ orderId: 'o1', clientOid: 'c1' }]
+      });
+      expect(result.failureList[0]).toMatchObject({ errorCode: '10002' });
+      expect(errors).toHaveBeenCalledOnce();
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it('counts only untriggered conditional orders on the symbol against the cap of 10', async () => {

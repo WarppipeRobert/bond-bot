@@ -54,6 +54,9 @@ const POSITION_MODE_NOT_MODIFIED = 110025;
 const RECOVERY_PAGE_LIMIT = 50;
 const MAX_RECOVERY_PAGES = 10;
 
+/** Cancel of an order that is already gone: filled, or cancelled by Bybit (e.g. a reduce-only TP when its position closed). */
+export const BYBIT_ORDER_NOT_EXISTS = 110001;
+
 export class BybitRequestError extends Error {
   public constructor(message: string, public readonly retCode: number | undefined) {
     super(message);
@@ -166,10 +169,19 @@ export class BybitClient implements BitgetTradingClient {
       const orderId = item.orderId;
       const clientOid = item.clientOid ?? orderId ?? '';
       try {
-        await this.post('/v5/order/cancel', { category: 'linear', symbol: request.symbol, orderId, orderLinkId: item.clientOid });
+        await this.post(
+          '/v5/order/cancel',
+          { category: 'linear', symbol: request.symbol, orderId, orderLinkId: item.clientOid },
+          [BYBIT_ORDER_NOT_EXISTS]
+        );
         successList.push({ orderId: orderId ?? '', clientOid });
       } catch (error) {
-        failureList.push({ orderId: orderId ?? '', clientOid, errorMsg: error instanceof Error ? error.message : String(error) });
+        failureList.push({
+          orderId: orderId ?? '',
+          clientOid,
+          ...(error instanceof BybitRequestError && error.retCode !== undefined ? { errorCode: String(error.retCode) } : {}),
+          errorMsg: error instanceof Error ? error.message : String(error)
+        });
       }
     }
     return { successList, failureList };
@@ -243,9 +255,12 @@ export class BybitClient implements BitgetTradingClient {
   }
 
   private async get<T>(path: string): Promise<T> { return this.request<T>('GET', path); }
-  private async post<T>(path: string, body: object): Promise<T> { return this.request<T>('POST', path, JSON.stringify(body)); }
+  /** `expectedRetCodes` still throw, but are not logged: the caller handles them as a normal outcome. */
+  private async post<T>(path: string, body: object, expectedRetCodes: readonly number[] = []): Promise<T> {
+    return this.request<T>('POST', path, JSON.stringify(body), expectedRetCodes);
+  }
 
-  private async request<T>(method: 'GET' | 'POST', path: string, body = ''): Promise<T> {
+  private async request<T>(method: 'GET' | 'POST', path: string, body = '', expectedRetCodes: readonly number[] = []): Promise<T> {
     const timestamp = String(this.now());
     const query = path.includes('?') ? path.slice(path.indexOf('?') + 1) : '';
     const signature = createHmac('sha256', this.credentials.apiSecret)
@@ -270,6 +285,8 @@ export class BybitClient implements BitgetTradingClient {
       payload = {};
     }
     if (!response.ok || payload.retCode !== 0) {
+      const expected = response.ok && payload.retCode !== undefined && expectedRetCodes.includes(payload.retCode);
+      if (expected) throw new BybitRequestError(`Bybit request failed: ${payload.retMsg ?? ''}`, payload.retCode);
       writeBybitDiagnostic({
         event: 'rest-failure', method, path,
         httpStatus: response.status,
