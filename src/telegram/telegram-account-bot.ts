@@ -16,6 +16,23 @@ export interface TelegramStrategySubscriptions {
   readonly adminUserNames: readonly string[];
 }
 
+/** Shown in Telegram's "/" menu for every user. */
+export const USER_COMMAND_MENU = [
+  { command: 'start', description: 'Help and the list of commands' },
+  { command: 'connect', description: 'Connect a Bybit account: /connect main (real) | demo:name' },
+  { command: 'accounts', description: 'Your accounts, environments and strategies' },
+  { command: 'disconnect', description: 'Disconnect an account: /disconnect <name>' },
+  { command: 'strategies', description: 'All strategies with their ids' },
+  { command: 'subscribe', description: 'Receive strategies: /subscribe 1,2,3' },
+  { command: 'unsubscribe', description: 'Stop strategies: /unsubscribe 1,2' }
+] as const;
+
+/** Added to the menu in each admin's own chat. */
+export const ADMIN_COMMAND_MENU = [
+  { command: 'add_strategy', description: 'Admin: register a strategy: /add_strategy <name>' },
+  { command: 'remove_strategy', description: 'Admin: remove a strategy: /remove_strategy <id>' }
+] as const;
+
 export interface TelegramMessageContext {
   readonly userId: string;
   readonly username?: string;
@@ -42,6 +59,8 @@ export class TelegramAccountBot {
   private readonly allowedUsernames: ReadonlySet<string>;
   private readonly adminUsernames: ReadonlySet<string>;
   private readonly authorizedChatIds = new Set<string>();
+  private readonly adminMenuChatIds = new Set<string>();
+  private started = false;
 
   public constructor(
     token: string,
@@ -67,7 +86,22 @@ export class TelegramAccountBot {
   }
 
   public async start(): Promise<void> {
+    await this.publishCommandMenu();
     await this.bot.start({ allowed_updates: ['message'] });
+  }
+
+  /**
+   * Registers the "/" command menu with Telegram, and lets admins get their extra
+   * commands when they next message the bot. Failures are logged, never thrown.
+   */
+  public async publishCommandMenu(): Promise<void> {
+    this.started = true;
+    try {
+      await this.bot.api.setMyCommands(USER_COMMAND_MENU);
+      console.log('[Telegram Bot] Command menu registered');
+    } catch (err) {
+      console.error('[Telegram Bot] Failed to set the command menu:', err);
+    }
   }
 
   public async stop(): Promise<void> {
@@ -87,7 +121,6 @@ export class TelegramAccountBot {
       '🔹 /connect <account-name>',
       'Connect a REAL Bybit account: /connect main',
       'Connect a Bybit demo account: /connect demo:test',
-      '(testnet: /connect testnet:test)',
       'The bot will prompt you for the required API credentials.',
       '',
       '🔹 /accounts',
@@ -331,6 +364,7 @@ export class TelegramAccountBot {
   private async authorize(context: TelegramMessageContext): Promise<boolean> {
     if (this.isAuthorized(context.username)) {
       this.authorizedChatIds.add(context.userId);
+      if (this.isAdmin(context.username)) this.showAdminMenu(context.userId);
       if (this.onUserAuthorized !== undefined) {
         void this.onUserAuthorized(context.userId, context.username).catch((err) => {
           console.error('[Telegram User Track] Failed to save authorized user:', err);
@@ -349,6 +383,18 @@ export class TelegramAccountBot {
     console.warn(`[Telegram Admin Denied] Username: @${context.username ?? 'none'} (ID: ${context.userId})`);
     await context.reply('Only admins can manage strategies.');
     return false;
+  }
+
+  /** Gives an admin's private chat (chat id = user id) the admin commands in its "/" menu, once per run. */
+  private showAdminMenu(userId: string): void {
+    if (!this.started || this.adminMenuChatIds.has(userId)) return;
+    this.adminMenuChatIds.add(userId);
+    void this.bot.api
+      .setMyCommands([...USER_COMMAND_MENU, ...ADMIN_COMMAND_MENU], { scope: { type: 'chat', chat_id: Number(userId) } })
+      .catch((err) => {
+        this.adminMenuChatIds.delete(userId);
+        console.error('[Telegram Bot] Failed to set the admin command menu:', err);
+      });
   }
 
   private isAdmin(username?: string): boolean {

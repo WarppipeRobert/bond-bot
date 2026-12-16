@@ -175,6 +175,7 @@ export function createServer(environment: NodeJS.ProcessEnv = process.env): Appl
   );
   const subscriber = new RedisBotSubscriber(subscriberClient, dispatcher);
   const telegramPolling = new TelegramPollingLifecycle(telegramBot.bot);
+  void telegramBot.publishCommandMenu();
   const reconciliationJob = new MissedExitPlanRecovery(
     pool,
     accountRepository,
