@@ -34,8 +34,8 @@ Only usernames listed in `TELEGRAM_ALLOWED_USER_NAMES` can use the bot. Each use
 | Command | Description |
 |---|---|
 | `/start` | Show help and confirm authorization |
-| `/connect <account-name>` | Connect a **real (mainnet)** Bybit account. Use `/connect demo:<account-name>` for a Bybit demo-trading account or `/connect testnet:<account-name>` for testnet. The bot prompts for the API key and secret (of that environment), deletes each credential message after reading it, and switches the account to hedge mode. Account names cannot contain spaces |
-| `/accounts` | List connected accounts with their environment (REAL, DEMO or TESTNET), status and strategies |
+| `/connect <account-name>` | Connect a **real (mainnet)** Bybit account. Use `/connect demo:<account-name>` for a Bybit demo-trading account. The bot prompts for the API key and secret (of that environment), deletes each credential message after reading it, and switches the account to hedge mode. Account names cannot contain spaces |
+| `/accounts` | List connected accounts with their environment (REAL or DEMO), status and strategies |
 | `/disconnect <account-name>` | Disconnect an account |
 | `/strategies` | List the registered strategies with their IDs; ✅ marks the ones your accounts trade (`/accounts` shows which account) |
 | `/subscribe <ids\|all>` | Make all your accounts trade strategies, e.g. `/subscribe 1,2,3`. `/subscribe <account-name> <ids\|all>` targets one account |
