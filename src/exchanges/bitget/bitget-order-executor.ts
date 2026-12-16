@@ -88,6 +88,7 @@ export class BitgetOrderExecutor {
     // Reject before opening anything: a take-profit too small to place must not
     // leave a position behind. (A partial fill is re-checked after the entry.)
     takeProfitQuantities(openSignal, requestedQuantity, sizePolicy);
+    await this.assertStopLossCapacity(openSignal.market);
 
     const order = await this.orders.createOrder({
       exchangeAccountId: account.id,
@@ -131,6 +132,31 @@ export class BitgetOrderExecutor {
     return { filledQuantity };
   }
 
+  private async assertStopLossCapacity(market: BitgetMarket): Promise<void> {
+    if (this.client.getStopOrderCapacity === undefined) return;
+    const { used, limit } = await this.client.getStopOrderCapacity(market);
+    if (used >= limit) {
+      throw new Error(
+        `Signal skipped: ${market.symbol} already has ${used}/${limit} open stop-loss orders, the exchange limit. ` +
+        'No new position is opened until one closes.'
+      );
+    }
+  }
+
+  private async closeUnprotectedEntry(openSignal: OpenSignal, filledQuantity: string, cause: unknown): Promise<never> {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    try {
+      await this.client.closePosition!(openSignal.market, openSignal.direction, filledQuantity);
+    } catch (closeError) {
+      const closeReason = closeError instanceof Error ? closeError.message : String(closeError);
+      throw new Error(
+        `Stop-loss could not be placed (${reason}) and closing the ${filledQuantity} ${openSignal.market.symbol} entry also failed ` +
+        `(${closeReason}). The position is UNPROTECTED: close it manually.`
+      );
+    }
+    throw new Error(`Stop-loss could not be placed (${reason}), so the ${filledQuantity} ${openSignal.market.symbol} entry was closed at market.`);
+  }
+
   private async reconcileEntry(market: BitgetMarket, entryOrderId: string): Promise<BitgetOrderDetail> {
     for (let attempt = 1; attempt <= this.reconciliation.maxAttempts; attempt += 1) {
       try {
@@ -163,7 +189,12 @@ export class BitgetOrderExecutor {
         plannedQuantity: filledQuantity
       });
     } catch (error) {
-      firstError = error;
+      if (this.client.closePosition === undefined) {
+        firstError = error;
+      } else {
+        // Never leave a position without a stop-loss: undo the entry instead.
+        await this.closeUnprotectedEntry(openSignal, filledQuantity, error);
+      }
     }
 
     let quantities: readonly string[] = [];

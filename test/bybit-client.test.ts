@@ -111,4 +111,36 @@ describe('BybitClient exit plans', () => {
     await client(fetch).placeExitPlan({ ...plan, holdSide });
     expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({ side, positionIdx, reduceOnly: true, triggerDirection });
   });
+
+  it.each([
+    ['long', 'Sell', 1],
+    ['short', 'Buy', 2]
+  ] as const)('places a %s take-profit as a resting reduce-only limit, not a conditional order', async (holdSide, side, positionIdx) => {
+    const { fetch, calls } = fakeFetch(() => ok({ orderId: 'p1' }));
+    await client(fetch).placeExitPlan({ ...plan, planType: 'profit_plan', triggerPrice: '1500', holdSide });
+    const body = JSON.parse(String(calls[0]?.init?.body));
+    expect(body).toMatchObject({ side, positionIdx, orderType: 'Limit', price: '1500', timeInForce: 'GTC', reduceOnly: true, orderLinkId: 'c1' });
+    expect(body.triggerPrice).toBeUndefined();
+  });
+
+  it('counts only untriggered conditional orders on the symbol against the cap of 10', async () => {
+    const { fetch, calls } = fakeFetch(() => ok({
+      list: [
+        { orderId: '1', orderLinkId: 'a', orderStatus: 'Untriggered', stopOrderType: 'Stop', cumExecQty: '0', qty: '1' },
+        { orderId: '2', orderLinkId: 'b', orderStatus: 'Untriggered', stopOrderType: 'StopLoss', cumExecQty: '0', qty: '1' },
+        { orderId: '3', orderLinkId: 'c', orderStatus: 'New', stopOrderType: '', cumExecQty: '0', qty: '1' }
+      ],
+      nextPageCursor: ''
+    }));
+    await expect(client(fetch).getStopOrderCapacity(market)).resolves.toEqual({ used: 2, limit: 10 });
+    expect(calls[0]?.url).toContain('symbol=BTCUSDT');
+  });
+
+  it('closes part of a position with a reduce-only market order on its own index', async () => {
+    const { fetch, calls } = fakeFetch(() => ok({ orderId: 'x' }));
+    await client(fetch).closePosition(market, 'short', '0.5');
+    expect(JSON.parse(String(calls[0]?.init?.body))).toMatchObject({
+      symbol: 'BTCUSDT', side: 'Buy', orderType: 'Market', qty: '0.5', reduceOnly: true, positionIdx: 2
+    });
+  });
 });

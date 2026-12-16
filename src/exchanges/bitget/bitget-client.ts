@@ -79,6 +79,10 @@ export interface BitgetTradingClient {
   getOrderDetail(market: BitgetMarket, orderId: string): Promise<BitgetOrderDetail>;
   placeExitPlan(plan: BitgetExitPlan): Promise<{ readonly orderId: string }>;
   cancelExitPlans(request: BitgetCancelExitPlans): Promise<BitgetCancelExitPlansResult>;
+  /** How many stop-loss (conditional) orders the symbol holds, against the exchange's cap. */
+  getStopOrderCapacity?(market: BitgetMarket): Promise<{ readonly used: number; readonly limit: number }>;
+  /** Closes part of a position at market, reduce-only. */
+  closePosition?(market: BitgetMarket, direction: 'long' | 'short', size: string): Promise<void>;
 }
 
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;

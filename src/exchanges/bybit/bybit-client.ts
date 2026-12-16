@@ -39,6 +39,7 @@ interface RealtimeOrder {
   readonly cumExecQty: string;
   readonly qty: string;
   readonly updatedTime?: string;
+  readonly stopOrderType?: string;
 }
 
 interface WalletAccount {
@@ -46,6 +47,8 @@ interface WalletAccount {
   readonly coin: readonly { readonly coin: string; readonly walletBalance: string; readonly availableToWithdraw?: string }[];
 }
 
+/** Bybit caps active conditional (trigger) orders per symbol at 10; limit orders are capped at 500. */
+export const BYBIT_MAX_CONDITIONAL_ORDERS_PER_SYMBOL = 10;
 /** Bybit: "Position mode is not modified" — the account is already in the requested mode. */
 const POSITION_MODE_NOT_MODIFIED = 110025;
 const RECOVERY_PAGE_LIMIT = 50;
@@ -133,6 +136,18 @@ export class BybitClient implements BitgetTradingClient {
 
   public async placeExitPlan(plan: BitgetExitPlan): Promise<{ readonly orderId: string }> {
     const isLong = plan.holdSide === 'long';
+    if (plan.planType === 'profit_plan') {
+      // A take-profit sits on the profitable side of the book, so a resting
+      // reduce-only limit works and stays clear of the 10-per-symbol cap on
+      // conditional orders, leaving those for stop-losses.
+      return this.post<OrderResult>('/v5/order/create', {
+        category: 'linear', symbol: plan.symbol, side: isLong ? 'Sell' : 'Buy', orderType: 'Limit',
+        qty: plan.size, price: plan.triggerPrice, timeInForce: 'GTC',
+        reduceOnly: true, positionIdx: isLong ? 1 : 2, orderLinkId: plan.clientOid
+      });
+    }
+    // A stop-loss is on the losing side: a limit there would fill at once, so it
+    // has to be a conditional order that waits for the trigger.
     return this.post<OrderResult>('/v5/order/create', {
       category: 'linear', symbol: plan.symbol, side: isLong ? 'Sell' : 'Buy', orderType: 'Market',
       qty: plan.size, triggerPrice: plan.triggerPrice,
@@ -158,6 +173,20 @@ export class BybitClient implements BitgetTradingClient {
       }
     }
     return { successList, failureList };
+  }
+
+  public async getStopOrderCapacity(market: BitgetMarket): Promise<{ readonly used: number; readonly limit: number }> {
+    const orders = await this.listOrders(0, market.symbol);
+    const used = orders.filter((order) => nonEmpty(order.stopOrderType) !== undefined && order.orderStatus === 'Untriggered').length;
+    return { used, limit: BYBIT_MAX_CONDITIONAL_ORDERS_PER_SYMBOL };
+  }
+
+  public async closePosition(market: BitgetMarket, direction: 'long' | 'short', size: string): Promise<void> {
+    const isLong = direction === 'long';
+    await this.post<OrderResult>('/v5/order/create', {
+      category: 'linear', symbol: market.symbol, side: isLong ? 'Sell' : 'Buy', orderType: 'Market',
+      qty: size, timeInForce: 'IOC', reduceOnly: true, positionIdx: isLong ? 1 : 2
+    });
   }
 
   /** Open (untriggered or working) orders, including conditional TP/SL orders. */
@@ -189,12 +218,12 @@ export class BybitClient implements BitgetTradingClient {
     }
   }
 
-  private async listOrders(openOnly: 0 | 1): Promise<readonly RealtimeOrder[]> {
+  private async listOrders(openOnly: 0 | 1, symbol?: string): Promise<readonly RealtimeOrder[]> {
     const orders: RealtimeOrder[] = [];
     let cursor = '';
     for (let page = 0; page < MAX_RECOVERY_PAGES; page += 1) {
       const result = await this.get<{ readonly list: readonly RealtimeOrder[]; readonly nextPageCursor?: string }>(
-        `/v5/order/realtime?category=linear&settleCoin=USDT&openOnly=${openOnly}&limit=${RECOVERY_PAGE_LIMIT}`
+        `/v5/order/realtime?category=linear&${symbol === undefined ? 'settleCoin=USDT' : `symbol=${encodeURIComponent(symbol)}`}&openOnly=${openOnly}&limit=${RECOVERY_PAGE_LIMIT}`
           + (cursor.length > 0 ? `&cursor=${encodeURIComponent(cursor)}` : '')
       );
       orders.push(...result.list);

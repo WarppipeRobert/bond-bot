@@ -722,3 +722,46 @@ describe('BitgetOrderExecutor take-profit sizing safety', () => {
     ]);
   });
 });
+
+describe('BitgetOrderExecutor stop-loss safety', () => {
+  class GuardedClient extends FakeBitgetClient {
+    stopOrders = { used: 3, limit: 10 };
+    readonly closed: unknown[] = [];
+    closeFails = false;
+    public async getStopOrderCapacity(): Promise<{ readonly used: number; readonly limit: number }> {
+      return this.stopOrders;
+    }
+    public async closePosition(market: unknown, direction: string, size: string): Promise<void> {
+      this.closed.push({ market, direction, size });
+      if (this.closeFails) throw new Error('close rejected');
+    }
+  }
+
+  it('skips the signal without entering when the symbol has no stop-order capacity left', async () => {
+    const repository = new FakeOrderRepository();
+    const client = new GuardedClient();
+    client.stopOrders = { used: 10, limit: 10 };
+    await expect(new BitgetOrderExecutor(repository, client).execute(account, openSellSignal()))
+      .rejects.toThrow('Signal skipped: ETHUSDT already has 10/10 open stop-loss orders');
+    expect(client.entries).toEqual([]);
+    expect(repository.orders).toEqual([]);
+  });
+
+  it('closes the entry and places no take-profits when the stop-loss is rejected', async () => {
+    const repository = new FakeOrderRepository();
+    const client = new GuardedClient();
+    client.failPlanAt = 1;
+    await expect(new BitgetOrderExecutor(repository, client).execute(account, openSellSignal()))
+      .rejects.toThrow('Stop-loss could not be placed (plan rejected), so the 8 ETHUSDT entry was closed at market.');
+    expect(client.closed).toEqual([{ market: expect.objectContaining({ symbol: 'ETHUSDT' }), direction: 'short', size: '8' }]);
+    expect(client.plans).toEqual([expect.objectContaining({ planType: 'loss_plan' })]);
+  });
+
+  it('reports an unprotected position when closing after a stop-loss rejection also fails', async () => {
+    const client = new GuardedClient();
+    client.failPlanAt = 1;
+    client.closeFails = true;
+    await expect(new BitgetOrderExecutor(new FakeOrderRepository(), client).execute(account, openSellSignal()))
+      .rejects.toThrow('The position is UNPROTECTED: close it manually.');
+  });
+});

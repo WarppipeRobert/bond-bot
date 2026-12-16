@@ -43,6 +43,10 @@ Only usernames listed in `TELEGRAM_ALLOWED_USER_NAMES` can use the bot. Each use
 | `/add_strategy <strategy name>` | **Admin.** Register a strategy, e.g. `/add_strategy AI TopLife Sniper`; it gets the next ID |
 | `/remove_strategy <id>` | **Admin.** Remove a strategy and every subscription to it |
 
+### Exits on Bybit
+
+Each entry gets one stop-loss and its take-profits. Take-profits are resting **reduce-only limit orders**; the stop-loss is a **conditional (trigger) order**, because a limit on the losing side would fill at once. Bybit allows at most **10 active conditional orders per symbol**, so before entering, the bot counts them: when a symbol already has 10, the signal is **skipped** and the owner is told why. If an entry fills but its stop-loss is still rejected, the bot **closes that entry at market** rather than leave it unprotected.
+
 ### Strategy subscriptions
 
 Admins register each TradingView strategy with `/add_strategy <strategy name>`; alerts whose `strategy` field equals that name belong to it. Users see the strategies and their IDs with `/strategies` and pick them with `/subscribe 1,2,3`. Each account trades only the strategies it is subscribed to. **A new account trades nothing until you run `/subscribe`.** `/accounts` shows each account's strategies. Disconnecting an account removes its subscriptions.
