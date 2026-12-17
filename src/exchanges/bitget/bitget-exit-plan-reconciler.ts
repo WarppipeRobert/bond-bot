@@ -38,7 +38,25 @@ export interface BitgetExitPlanEvent {
   readonly orderId: string;
   readonly status: BitgetExitPlanEventStatus;
   readonly actualSize: string;
+  /** Bybit's reason for a cancellation, when the exchange reports one. */
+  readonly cancelType?: string;
 }
+
+/** Bybit cancels reduce-only orders on its own once their total exceeds a shrunken position. */
+export const EXCHANGE_TRIMMED_CANCEL_TYPE = 'CancelByReduceOnly';
+
+export interface TakeProfitRestoreOptions {
+  /** Waits before each attempt; the first lets the bot cancel the closed trade's own TPs. */
+  readonly delaysMs: readonly number[];
+  readonly wait: (ms: number) => Promise<void>;
+}
+
+const defaultTakeProfitRestore: TakeProfitRestoreOptions = {
+  delaysMs: [3_000, 10_000, 30_000],
+  wait: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); })
+};
+
+export type TakeProfitRestoreResult = 'restored' | 'skipped';
 
 interface ExactDecimal {
   readonly coefficient: bigint;
@@ -77,7 +95,8 @@ export function parseBitgetExitPlanEvent(value: unknown): BitgetExitPlanEvent | 
     eventId === undefined || clientOid === undefined || orderId === undefined
     || status === undefined || actualSize === undefined
   ) return undefined;
-  return { eventId, clientOid, orderId, status, actualSize };
+  const cancelType = readNonEmptyString(value.cancelType);
+  return { eventId, clientOid, orderId, status, actualSize, ...(cancelType === undefined ? {} : { cancelType }) };
 }
 
 export class BitgetExitPlanReconciler {
@@ -86,8 +105,83 @@ export class BitgetExitPlanReconciler {
   public constructor(
     private readonly orders: AccountOrderRepository,
     private readonly client: BitgetTradingClient,
-    private readonly onExitPlanTriggered?: ExitPlanNotifier
+    private readonly onExitPlanTriggered?: ExitPlanNotifier,
+    private readonly takeProfitRestore: TakeProfitRestoreOptions = defaultTakeProfitRestore
   ) {}
+
+  /**
+   * Places a take-profit again after the exchange cancelled it although its trade is
+   * still open (its stop-loss is active). Retries on the configured delays.
+   */
+  public async restoreTakeProfit(exchangeAccountId: string, clientOid: string): Promise<TakeProfitRestoreResult> {
+    let lastError: unknown;
+    for (const delay of this.takeProfitRestore.delaysMs) {
+      await this.takeProfitRestore.wait(delay);
+      const plan = await this.orders.findExitPlanByClientOid(clientOid);
+      if (plan === undefined) return 'skipped';
+      try {
+        return await this.serialQueue.run(
+          plan.accountOrderId,
+          () => this.tryRestoreTakeProfit(exchangeAccountId, clientOid)
+        );
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError ?? new Error('Take-profit restore has no attempts configured');
+  }
+
+  private async tryRestoreTakeProfit(exchangeAccountId: string, clientOid: string): Promise<TakeProfitRestoreResult> {
+    const plan = await this.orders.findExitPlanByClientOid(clientOid);
+    if (plan === undefined || plan.kind !== 'tp' || plan.status !== 'cancelled' || plan.tpIndex === undefined) return 'skipped';
+    const order = await this.orders.findOrderById(plan.accountOrderId);
+    if (order === undefined || order.exchangeAccountId !== exchangeAccountId || order.filledQuantity === undefined) return 'skipped';
+    const plans = await this.orders.findExitPlansByAccountOrderId(order.id);
+    // No active stop-loss: the trade has closed, so there is nothing left to take profit on.
+    if (!plans.some(isActiveStopLoss)) return 'skipped';
+    if (plans.some((other) => isActiveTakeProfit(other) && other.tpIndex === plan.tpIndex)) return 'skipped';
+    const planned = parseDecimal(plan.plannedQuantity);
+    const filled = parseDecimal(plan.filledQuantity);
+    if (compareDecimals(filled, planned) >= 0) return 'skipped';
+    const quantity = formatDecimal(subtractDecimals(planned, filled));
+
+    const replacement = await this.orders.createExitPlan({
+      accountOrderId: order.id,
+      kind: 'tp',
+      tpIndex: plan.tpIndex,
+      clientOid: this.createTakeProfitClientOid(plan.tpIndex),
+      triggerPrice: plan.triggerPrice,
+      plannedQuantity: quantity
+    });
+    try {
+      const result = await this.client.placeExitPlan({
+        ...toBitgetMarket(order),
+        planType: 'profit_plan',
+        triggerPrice: plan.triggerPrice,
+        triggerType: 'mark_price',
+        executePrice: '0',
+        holdSide: order.direction,
+        size: quantity,
+        clientOid: replacement.clientOid
+      });
+      await this.orders.markExitPlanPlaced(replacement.id, result.orderId);
+    } catch (error) {
+      await this.orders.markExitPlanFailed(replacement.id, safeErrorMessage(error));
+      throw error;
+    }
+    console.log(`[Reconciler] Re-placed TP${plan.tpIndex + 1} ${quantity} @ ${plan.triggerPrice} for ${order.market} ${order.direction} order ${order.id.slice(0, 8)} after the exchange cancelled it`);
+    return 'restored';
+  }
+
+  private scheduleTakeProfitRestore(exchangeAccountId: string, clientOid: string): void {
+    void this.restoreTakeProfit(exchangeAccountId, clientOid).catch((error) => {
+      console.error(`[Reconciler] Could not re-place take-profit ${clientOid}; the trade keeps only its stop-loss:`, error);
+    });
+  }
+
+  private createTakeProfitClientOid(tpIndex: number): string {
+    return `tp-${tpIndex}-r-${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+  }
 
   public async reconcile(exchangeAccountId: string, value: unknown): Promise<boolean> {
     const event = parseBitgetExitPlanEvent(value);
@@ -127,6 +221,10 @@ export class BitgetExitPlanReconciler {
       filledQuantity: event.actualSize,
       status: toAccountExitPlanStatus(event.status)
     });
+
+    if (updated && plan.kind === 'tp' && event.status === 'cancelled' && event.cancelType === EXCHANGE_TRIMMED_CANCEL_TYPE) {
+      this.scheduleTakeProfitRestore(exchangeAccountId, plan.clientOid);
+    }
 
     if (updated && (event.status === 'executed') && this.onExitPlanTriggered !== undefined) {
       try {

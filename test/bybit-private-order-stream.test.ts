@@ -90,6 +90,20 @@ describe('BybitPrivateOrderStream', () => {
     });
   });
 
+  it('passes on why Bybit cancelled an order', async () => {
+    const { stream, sockets, reconcile } = setup(async () => []);
+    const started = stream.start();
+    await connect(sockets[0]!);
+    await started;
+    await sockets[0]!.emit({
+      topic: 'order',
+      data: [{ orderId: 'p1', orderLinkId: 'tp-1', orderStatus: 'Cancelled', cumExecQty: '0', updatedTime: '6', cancelType: 'CancelByReduceOnly' }]
+    });
+    expect(reconcile).toHaveBeenLastCalledWith('account-1', {
+      orderId: 'p1', clientOid: 'tp-1', status: 'cancelled', actualSize: '0', eventId: '6:Cancelled:0', cancelType: 'CancelByReduceOnly'
+    });
+  });
+
   it('gives Triggered and Filled updates sharing an updatedTime distinct event ids', async () => {
     const { stream, sockets, reconcile } = setup(async () => []);
     const started = stream.start();

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   BitgetCancelExitPlans,
   BitgetCancelExitPlansResult,
@@ -466,6 +466,110 @@ describe('BitgetExitPlanReconciler', () => {
     expect(client.maxCancellationsInFlight).toBe(2);
     expect(repository.exitPlans.filter((plan) => plan.kind === 'sl' && plan.status === 'placed'))
       .toHaveLength(2);
+  });
+});
+
+describe('BitgetExitPlanReconciler take-profit restore', () => {
+  const immediately = { delaysMs: [0, 0, 0], wait: async () => undefined };
+  const trimmed = (overrides: Record<string, unknown> = {}) => exchangeEvent({
+    clientOid: 'tp-2', orderId: 'bitget-tp-2', status: 'cancelled', actualSize: '0',
+    cancelType: 'CancelByReduceOnly', ...overrides
+  });
+
+  it('parses the exchange cancel reason', () => {
+    expect(parseBitgetExitPlanEvent(trimmed())).toMatchObject({ status: 'cancelled', cancelType: 'CancelByReduceOnly' });
+  });
+
+  it('re-places a TP the exchange cancelled while its trade is still open', async () => {
+    const repository = repositoryWithPlans();
+    const client = new FakeBitgetClient();
+    const reconciler = new BitgetExitPlanReconciler(repository, client, undefined, immediately);
+
+    await reconciler.reconcile('account-1', trimmed());
+
+    await vi.waitFor(() => expect(client.placements).toHaveLength(1));
+    expect(client.placements[0]).toMatchObject({
+      symbol: 'ETHUSDT', planType: 'profit_plan', triggerPrice: '1900', holdSide: 'short', size: '6'
+    });
+    expect(client.placements[0]?.clientOid).toMatch(/^tp-1-r-[0-9a-f]{24}$/);
+    expect(repository.exitPlans).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'tp-2', status: 'cancelled' }),
+      expect.objectContaining({ kind: 'tp', tpIndex: 1, plannedQuantity: '6', status: 'placed', planOrderId: 'replacement-1' })
+    ]));
+    expect(client.cancellations).toEqual([]);
+  });
+
+  it('re-places only the unfilled part of a partly filled TP', async () => {
+    const repository = repositoryWithPlans();
+    const client = new FakeBitgetClient();
+    const reconciler = new BitgetExitPlanReconciler(repository, client, undefined, immediately);
+
+    await reconciler.reconcile('account-1', trimmed({ actualSize: '2' }));
+
+    // The partial fill first shrinks the stop-loss to the 6 still open, as for any TP fill.
+    await vi.waitFor(() => expect(client.placements.filter((plan) => plan.planType === 'profit_plan')).toHaveLength(1));
+    expect(client.placements.find((plan) => plan.planType === 'loss_plan')).toMatchObject({ size: '6' });
+    expect(client.placements.find((plan) => plan.planType === 'profit_plan')).toMatchObject({ size: '4', triggerPrice: '1900' });
+  });
+
+  it.each([
+    ['the bot cancelled it', { cancelType: 'CancelByUser' }],
+    ['no reason is given', { cancelType: undefined }]
+  ])('does not re-place a TP when %s', async (_label, overrides) => {
+    const repository = repositoryWithPlans();
+    const client = new FakeBitgetClient();
+    const reconciler = new BitgetExitPlanReconciler(repository, client, undefined, immediately);
+
+    await reconciler.reconcile('account-1', trimmed(overrides));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(client.placements).toEqual([]);
+  });
+
+  it('does not re-place a TP once the trade\'s stop-loss has closed it', async () => {
+    const repository = repositoryWithPlans();
+    const client = new FakeBitgetClient();
+    let openGate = (): void => undefined;
+    const gate = new Promise<void>((resolve) => { openGate = resolve; });
+    const reconciler = new BitgetExitPlanReconciler(repository, client, undefined, { delaysMs: [0], wait: () => gate });
+
+    // The restore scheduled by the trimmed TP waits; meanwhile the stop-loss closes the trade.
+    await reconciler.reconcile('account-1', trimmed());
+    await reconciler.reconcile('account-1', exchangeEvent({
+      clientOid: 'sl-1', orderId: 'bitget-sl-1', status: 'executed', actualSize: '8', uTime: 'event-2'
+    }));
+    const restore = reconciler.restoreTakeProfit('account-1', 'tp-2');
+    openGate();
+    await expect(restore).resolves.toBe('skipped');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(client.placements).toEqual([]);
+  });
+
+  it('retries a rejected re-placement on the next delay', async () => {
+    const repository = repositoryWithPlans();
+    Object.assign(repository.exitPlans.find((plan) => plan.id === 'tp-2')!, { status: 'cancelled' });
+    const client = new FakeBitgetClient();
+    client.placementFailuresRemaining = 1;
+    const reconciler = new BitgetExitPlanReconciler(repository, client, undefined, immediately);
+
+    await expect(reconciler.restoreTakeProfit('account-1', 'tp-2')).resolves.toBe('restored');
+
+    expect(client.placements).toHaveLength(2);
+    const replacements = repository.exitPlans.filter((plan) => plan.kind === 'tp' && plan.tpIndex === 1 && plan.id !== 'tp-2');
+    expect(replacements.map((plan) => plan.status)).toEqual(['failed', 'placed']);
+  });
+
+  it('does not place a second TP for a level that is already active again', async () => {
+    const repository = repositoryWithPlans();
+    Object.assign(repository.exitPlans.find((plan) => plan.id === 'tp-2')!, { status: 'cancelled' });
+    const client = new FakeBitgetClient();
+    const reconciler = new BitgetExitPlanReconciler(repository, client, undefined, immediately);
+
+    await expect(reconciler.restoreTakeProfit('account-1', 'tp-2')).resolves.toBe('restored');
+    await expect(reconciler.restoreTakeProfit('account-1', 'tp-2')).resolves.toBe('skipped');
+
+    expect(client.placements).toHaveLength(1);
   });
 });
 

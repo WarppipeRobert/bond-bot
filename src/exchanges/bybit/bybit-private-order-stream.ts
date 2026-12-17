@@ -373,7 +373,10 @@ function toReconcilerEvent(value: unknown): Record<string, string> | undefined {
   // it has already seen, so the id must change whenever status or fill changes.
   const eventId = `${updatedAt}:${rawStatus}:${actualSize}`;
   if (!/^\d+(?:\.\d+)?$/.test(actualSize)) return undefined;
-  return { orderId, clientOid, status, actualSize, eventId };
+  // Why a cancelled order was cancelled, e.g. CancelByReduceOnly when Bybit
+  // trims reduce-only orders after a position shrinks; the reconciler re-places those TPs.
+  const cancelType = stringValue(value.cancelType);
+  return { orderId, clientOid, status, actualSize, eventId, ...(cancelType === undefined ? {} : { cancelType }) };
 }
 
 function mapStatus(value: string | undefined): 'live' | 'executing' | 'executed' | 'fail_execute' | 'cancelled' | undefined {
