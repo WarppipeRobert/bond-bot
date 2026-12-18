@@ -301,11 +301,34 @@ function parseOpenSignal(signal: SignalEvent): OpenSignal | undefined {
 }
 
 function takeProfitQuantities(openSignal: OpenSignal, quantity: string, policy: SizePolicy): readonly string[] {
-  return openSignal.takeProfits.map((target, index) => {
-    const allocated = allocatePercentage(quantity, target.percentage, policy);
+  const quantities = openSignal.takeProfits.map((target) => allocatePercentage(quantity, target.percentage, policy));
+  // Rounding each level down leaves a step or two unallocated. When the levels close the
+  // whole position, the last one takes that remainder, so no stub is left behind.
+  const totalPercentage = openSignal.takeProfits.reduce(
+    (sum, target) => addDecimals(sum, parsePositiveDecimal(target.percentage, 'Take-profit percentage')),
+    { coefficient: 0n, scale: 0 } as ExactDecimal
+  );
+  if (quantities.length > 1 && compareDecimals(totalPercentage, { coefficient: 100n, scale: 0 }) === 0) {
+    const allocatedBeforeLast = quantities.slice(0, -1).reduce(
+      (sum, allocated) => addDecimals(sum, parseNonNegativeDecimal(allocated, 'Take-profit quantity')),
+      { coefficient: 0n, scale: 0 } as ExactDecimal
+    );
+    quantities[quantities.length - 1] = formatDecimal(subtractDecimals(
+      parsePositiveDecimal(quantity, 'Entry fill quantity'),
+      allocatedBeforeLast
+    ));
+  }
+  quantities.forEach((allocated, index) => {
     if (allocated === '0') throw new Error(`Take-profit quantity ${index} is below the contract size multiplier`);
-    return allocated;
   });
+  return quantities;
+}
+
+function subtractDecimals(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
+  const scale = Math.max(left.scale, right.scale);
+  const coefficient = left.coefficient * powerOfTen(scale - left.scale) - right.coefficient * powerOfTen(scale - right.scale);
+  if (coefficient < 0n) throw new Error('Take-profit quantities exceed the entry quantity');
+  return normalizeDecimal({ coefficient, scale });
 }
 
 function requireRiskSizing(openSignal: OpenSignal): Omit<BitgetRiskSizingRequest, 'market' | 'direction'> {

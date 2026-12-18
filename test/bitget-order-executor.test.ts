@@ -707,6 +707,39 @@ describe('BitgetOrderExecutor take-profit sizing safety', () => {
     expect(repository.orders).toEqual([]);
   });
 
+  it('gives the rounding remainder to the last take-profit when the levels close the whole fill', async () => {
+    const repository = new FakeOrderRepository();
+    const client = new FakeBitgetClient();
+    client.contractConfig = { sizeMultiplier: '0.01', volumePlace: 2, pricePlace: 2 };
+    client.orderDetail = { state: 'filled', baseVolume: '79.22' };
+    const signal = openSellSignal();
+    const split = { ...signal, payload: { ...signal.payload, quantity: '79.22', takeProfit: [
+      { price: 1900, size: 50 }, { price: 1850, size: 30 }, { price: 1800, size: 20 }
+    ] } };
+
+    await new BitgetOrderExecutor(repository, client).execute(account, split);
+
+    // Rounded down alone they would be 39.61 + 23.76 + 15.84 = 79.21, leaving 0.01 open.
+    expect((client.plans as { planType: string; size: string }[]).filter((plan) => plan.planType === 'profit_plan').map((plan) => plan.size))
+      .toEqual(['39.61', '23.76', '15.85']);
+  });
+
+  it('leaves the remainder open when the levels do not add up to 100 percent', async () => {
+    const repository = new FakeOrderRepository();
+    const client = new FakeBitgetClient();
+    client.contractConfig = { sizeMultiplier: '0.01', volumePlace: 2, pricePlace: 2 };
+    client.orderDetail = { state: 'filled', baseVolume: '79.22' };
+    const signal = openSellSignal();
+    const partial = { ...signal, payload: { ...signal.payload, quantity: '79.22', takeProfit: [
+      { price: 1900, size: 50 }, { price: 1800, size: 30 }
+    ] } };
+
+    await new BitgetOrderExecutor(repository, client).execute(account, partial);
+
+    expect((client.plans as { planType: string; size: string }[]).filter((plan) => plan.planType === 'profit_plan').map((plan) => plan.size))
+      .toEqual(['39.61', '23.76']);
+  });
+
   it('still places the stop-loss when a partial fill leaves a take-profit too small', async () => {
     const repository = new FakeOrderRepository();
     const client = new FakeBitgetClient();
