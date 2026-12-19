@@ -34,7 +34,7 @@ export class BitgetRiskSizer {
     if (distance.coefficient === 0n) throw new Error('Signal entryPrice and stopLoss must differ');
 
     const quantity = quantizeDown(
-      divide(multiply(parsePositiveDecimal(available, 'Bitget available balance'), riskPercent), multiply({ coefficient: 100n, scale: 0 }, distance)),
+      divide(multiply(requireAvailableBalance(available), riskPercent), multiply({ coefficient: 100n, scale: 0 }, distance)),
       config
     );
     const capacity = parseNonNegativeDecimal(
@@ -87,6 +87,17 @@ function compareDecimals(left: ExactDecimal, right: ExactDecimal): number {
   const leftCoefficient = left.coefficient * powerOfTen(scale - left.scale);
   const rightCoefficient = right.coefficient * powerOfTen(scale - right.scale);
   return leftCoefficient < rightCoefficient ? -1 : leftCoefficient > rightCoefficient ? 1 : 0;
+}
+
+/** Shown to the user in Telegram, so it says what to do rather than what failed. */
+export const NO_AVAILABLE_BALANCE_MESSAGE =
+  'The account has no available balance for a new trade (0 USDT free). '
+  + 'Transfer USDT to its Unified Trading account (not Funding), or wait for open positions to close.';
+
+function requireAvailableBalance(available: string): ExactDecimal {
+  const balance = parseNonNegativeDecimal(available, 'Available balance');
+  if (balance.coefficient === 0n) throw new Error(NO_AVAILABLE_BALANCE_MESSAGE);
+  return balance;
 }
 
 function parsePositiveDecimal(value: string, name: string): ExactDecimal {

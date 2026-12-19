@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BitgetRiskSizer } from '../src/risk/bitget-risk-sizer.js';
+import { BitgetRiskSizer, NO_AVAILABLE_BALANCE_MESSAGE } from '../src/risk/bitget-risk-sizer.js';
 import type { BitgetMarket } from '../src/exchanges/bitget/bitget-client.js';
 
 class FakeRiskClient {
@@ -49,6 +49,14 @@ describe('BitgetRiskSizer', () => {
       { market, direction: 'short' },
       { market, direction: 'short' }
     ]);
+  });
+
+  it('tells the user to fund the account when no balance is available', async () => {
+    const sizer = new BitgetRiskSizer(new FakeRiskClient(['0'], '100'));
+
+    await expect(sizer.size({ market, direction: 'long', riskPercent: '1', entryPrice: '2000', stopLoss: '1990' }))
+      .rejects.toThrow(NO_AVAILABLE_BALANCE_MESSAGE);
+    expect(NO_AVAILABLE_BALANCE_MESSAGE).not.toMatch(/bitget/i);
   });
 
   it('rejects a contract-quantized risk size above Bitget maximum opening capacity', async () => {
