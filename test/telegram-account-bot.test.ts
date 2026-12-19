@@ -129,6 +129,24 @@ describe('TelegramAccountBot', () => {
     expect([...connect.replies, ...apiKey.replies, ...apiSecret.replies].join('\n')).not.toContain('passphrase');
   });
 
+  it('tells the user why a connection failed and how to fix it', async () => {
+    const repository = new FakeAccountRepository();
+    const permissionDenied = Object.assign(new Error('Permission denied'), { retCode: 10005 });
+    const bot = new TelegramAccountBot('test-token', ['101'], new AccountService(
+      repository, new CredentialEncryptor(randomBytes(32).toString('base64')), undefined, async () => { throw permissionDenied; }
+    ));
+    const apiSecret = message('101', 'bybit-api-secret');
+
+    await bot.handleConnect(message('101', '/connect main'));
+    await bot.handleText(message('101', 'bybit-api-key'));
+    await bot.handleText(apiSecret);
+
+    expect(repository.accounts).toEqual([]);
+    expect(apiSecret.replies).toEqual([
+      'Could not connect account main: The API key does not have trading permission. On Bybit, give it Read-Write access and enable Contract Orders and Positions.\nThen send /connect again.'
+    ]);
+  });
+
   it('lists only the requesting owner accounts', async () => {
     const { bot, repository } = createBot();
     await bot.handleConnect(message('101', '/connect mine'));

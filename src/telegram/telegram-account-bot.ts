@@ -1,7 +1,7 @@
 import { Bot, type Context } from 'grammy';
 import type { ExchangeAccount } from '../accounts/account-repository.js';
 import type { ExchangeEnvironment, ExchangeName } from '../accounts/account-repository.js';
-import type { ExchangeCredentials } from '../accounts/account-service.js';
+import { AccountConnectError, type ExchangeCredentials } from '../accounts/account-service.js';
 import { ConnectConversationStore } from './connect-conversation-store.js';
 import { credentialFingerprint, writeBybitDiagnostic } from '../exchanges/bybit/bybit-diagnostics.js';
 import type { StrategyRepository } from '../strategies/strategy-repository.js';
@@ -212,7 +212,9 @@ export class TelegramAccountBot {
         await context.reply(`Account ${next.name} connected (${environmentLabel(next.environment)}).${this.signals === undefined ? '' : '\nChoose what it trades: /strategies, then /subscribe <ids>.'}`);
       } catch (error) {
         console.log(`[Telegram Bot Error] Connecting account "${next.name}" failed:`, error);
-        await context.reply('Could not connect account. Please start again.');
+        await context.reply(error instanceof AccountConnectError
+          ? `Could not connect account ${next.name}: ${error.userMessage}\nThen send /connect again.`
+          : 'Could not connect account. Please start again.');
       }
     }
   }

@@ -110,8 +110,9 @@ export class BitgetExitPlanReconciler {
   ) {}
 
   /**
-   * Places a take-profit again after the exchange cancelled it although its trade is
-   * still open (its stop-loss is active). Retries on the configured delays.
+   * Places a take-profit again, for its unfilled quantity, after the exchange cancelled
+   * or shrank it although its trade is still open (its stop-loss is active).
+   * Retries on the configured delays.
    */
   public async restoreTakeProfit(exchangeAccountId: string, clientOid: string): Promise<TakeProfitRestoreResult> {
     let lastError: unknown;
@@ -133,7 +134,8 @@ export class BitgetExitPlanReconciler {
 
   private async tryRestoreTakeProfit(exchangeAccountId: string, clientOid: string): Promise<TakeProfitRestoreResult> {
     const plan = await this.orders.findExitPlanByClientOid(clientOid);
-    if (plan === undefined || plan.kind !== 'tp' || plan.status !== 'cancelled' || plan.tpIndex === undefined) return 'skipped';
+    if (plan === undefined || plan.kind !== 'tp' || plan.tpIndex === undefined) return 'skipped';
+    if (plan.status !== 'cancelled' && plan.status !== 'filled') return 'skipped';
     const order = await this.orders.findOrderById(plan.accountOrderId);
     if (order === undefined || order.exchangeAccountId !== exchangeAccountId || order.filledQuantity === undefined) return 'skipped';
     const plans = await this.orders.findExitPlansByAccountOrderId(order.id);
@@ -169,7 +171,7 @@ export class BitgetExitPlanReconciler {
       await this.orders.markExitPlanFailed(replacement.id, safeErrorMessage(error));
       throw error;
     }
-    console.log(`[Reconciler] Re-placed TP${plan.tpIndex + 1} ${quantity} @ ${plan.triggerPrice} for ${order.market} ${order.direction} order ${order.id.slice(0, 8)} after the exchange cancelled it`);
+    console.log(`[Reconciler] Re-placed TP${plan.tpIndex + 1} ${quantity} @ ${plan.triggerPrice} for ${order.market} ${order.direction} order ${order.id.slice(0, 8)} after the exchange cancelled or shrank it`);
     return 'restored';
   }
 
@@ -222,7 +224,12 @@ export class BitgetExitPlanReconciler {
       status: toAccountExitPlanStatus(event.status)
     });
 
-    if (updated && plan.kind === 'tp' && event.status === 'cancelled' && event.cancelType === EXCHANGE_TRIMMED_CANCEL_TYPE) {
+    if (updated && plan.kind === 'tp' && (
+      (event.status === 'cancelled' && event.cancelType === EXCHANGE_TRIMMED_CANCEL_TYPE)
+      // Bybit may instead shrink a reduce-only TP to fit the position, so it ends
+      // filled for less than planned; the rest of the trade then has no TP.
+      || (event.status === 'executed' && compareDecimals(parseDecimal(event.actualSize), parseDecimal(plan.plannedQuantity)) < 0)
+    )) {
       this.scheduleTakeProfitRestore(exchangeAccountId, plan.clientOid);
     }
 

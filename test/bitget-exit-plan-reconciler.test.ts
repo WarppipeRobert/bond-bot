@@ -546,6 +546,37 @@ describe('BitgetExitPlanReconciler take-profit restore', () => {
     expect(client.placements).toEqual([]);
   });
 
+  it('re-places the rest of a TP the exchange shrank and then filled', async () => {
+    const repository = repositoryWithPlans();
+    const client = new FakeBitgetClient();
+    const reconciler = new BitgetExitPlanReconciler(repository, client, undefined, immediately);
+
+    // TP2 was planned for 6 but Bybit cut it to 2 to fit the position, and it filled.
+    await reconciler.reconcile('account-1', exchangeEvent({
+      clientOid: 'tp-2', orderId: 'bitget-tp-2', status: 'executed', actualSize: '2'
+    }));
+
+    await vi.waitFor(() => expect(client.placements.filter((plan) => plan.planType === 'profit_plan')).toHaveLength(1));
+    expect(client.placements.find((plan) => plan.planType === 'loss_plan')).toMatchObject({ size: '6' });
+    expect(client.placements.find((plan) => plan.planType === 'profit_plan')).toMatchObject({ size: '4', triggerPrice: '1900' });
+    expect(repository.exitPlans).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'tp-2', status: 'filled', filledQuantity: '2' })
+    ]));
+  });
+
+  it('does not re-place a TP that filled in full', async () => {
+    const repository = repositoryWithPlans();
+    const client = new FakeBitgetClient();
+    const reconciler = new BitgetExitPlanReconciler(repository, client, undefined, immediately);
+
+    await reconciler.reconcile('account-1', exchangeEvent({
+      clientOid: 'tp-2', orderId: 'bitget-tp-2', status: 'executed', actualSize: '6'
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(client.placements.map((plan) => plan.planType)).toEqual(['loss_plan']);
+  });
+
   it('retries a rejected re-placement on the next delay', async () => {
     const repository = repositoryWithPlans();
     Object.assign(repository.exitPlans.find((plan) => plan.id === 'tp-2')!, { status: 'cancelled' });

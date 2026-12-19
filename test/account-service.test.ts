@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { AccountService } from '../src/accounts/account-service.js';
+import { AccountConnectError, AccountService } from '../src/accounts/account-service.js';
 import type {
   AccountRepository,
   CreateExchangeAccount,
@@ -116,5 +116,27 @@ describe('AccountService Bybit hedge mode', () => {
     const service = new AccountService(repository, encryptor(), undefined, async () => { throw new Error('invalid key'); });
     await expect(service.connect('1', 'main', credentials, 'bybit')).rejects.toThrow('hedge mode could not be enabled');
     expect(repository.created).toHaveLength(0);
+  });
+
+  it.each([
+    [10003, 'does not recognise this API key for a real (mainnet) account'],
+    [10004, 'API secret does not match'],
+    [10005, 'Read-Write access and enable Contract Orders and Positions'],
+    [10010, 'restricted to other IP addresses'],
+    [33004, 'has expired'],
+    [undefined, 'no open positions']
+  ])('tells the user what to fix when Bybit answers %s', async (retCode, expected) => {
+    const rejection = Object.assign(new Error('Bybit request failed'), { retCode });
+    const service = new AccountService(new FakeAccountRepository(), encryptor(), undefined, async () => { throw rejection; });
+    const failure = await service.connect('1', 'main', credentials, 'bybit').catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AccountConnectError);
+    expect((failure as AccountConnectError).userMessage).toContain(expected);
+  });
+
+  it('names the demo environment in the invalid-key explanation', async () => {
+    const rejection = Object.assign(new Error('Bybit request failed'), { retCode: 10003 });
+    const service = new AccountService(new FakeAccountRepository(), encryptor(), undefined, async () => { throw rejection; });
+    const failure = await service.connect('1', 'test', credentials, 'bybit', 'demo').catch((error: unknown) => error);
+    expect((failure as AccountConnectError).userMessage).toContain('for a demo account');
   });
 });
